@@ -14,6 +14,7 @@ user_data/
 # 模板原始截图（可能含个人信息），按需自行保留
 ok_templates/
 assets/templates/
+icon_candidates/
 
 # 编辑器 / 系统
 .idea/
