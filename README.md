@@ -23,6 +23,8 @@ py -3.12 -m venv .venv
 
 | 入口 | 作用 |
 |---|---|
+| `ok-yrzx.exe`（双击） | **图形界面启动器**：内嵌冯宝宝图标 + requireAdministrator 清单，双击弹 UAC 后打开 ok-script GUI（等价于 `start_gui.py`） |
+| `ok-yrzx-daily.exe`（双击） | **一键日常启动器**：弹 UAC → 若游戏没开则自动走 WeGame 点「启动」→ 无界面跑完日常 → 保留游戏打开（等价于 `run_daily.py`；也支持 `ok-yrzx.exe daily`） |
 | `run_daily.py` | **一键日常（推荐）**：自动提权(UAC) → 游戏没开就走 WeGame 点「启动」→ 等窗口就绪 → 无界面跑完整日常 → 退出脚本但**保留游戏打开** |
 | `start_gui.py` / 桌面快捷方式 `ok-yrzx` | 打开 ok-script 图形界面，手动点任务卡片运行（同样自动提权） |
 | `start_mcp.py` | 开发用：启动本机 MCP（默认 8765），给 AI/开发工具连接 |
@@ -50,6 +52,15 @@ F:\ok-yrzx\.venv\Scripts\pythonw.exe F:\ok-yrzx\start_gui.py
 | ObserveScreenTask | `tasks.observe.ObserveScreenTask` | 调试：仅截图 |
 
 公共逻辑在 `tasks/common.py`：OCR 框定位、场景识别（title/hub/function/mail/activity/tasks）、`ensure_hub()`（逐级 ESC 回大厅，发送按键前确保游戏置前）、按 2560×1440 设计坐标缩放点击。
+
+### exe 启动器说明
+
+- `ok-yrzx.exe` 与 `ok-yrzx-daily.exe` 是同一个用 .NET Framework `csc.exe` 编译的极薄启动器（源码在 `launcher/`，约 150KB，内嵌 `icons/icon.ico`），只负责用 `.venv\Scripts\pythonw.exe` 启动对应脚本并继承管理员权限，不打包 Python 运行时，所以**必须保留 `.venv` 和项目文件在同一目录**。
+- 自己重新编译：
+  ```powershell
+  csc /target:winexe /win32icon:icons\icon.ico /win32manifest:launcher\app.manifest /r:System.dll /r:System.Windows.Forms.dll /out:ok-yrzx.exe launcher\Program.cs
+  copy ok-yrzx.exe ok-yrzx-daily.exe
+  ```
 
 ## 已实测（2026-12-18 晚 ~ 12-19 凌晨）
 

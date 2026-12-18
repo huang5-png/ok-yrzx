@@ -52,6 +52,11 @@ def main():
         sys.path.insert(0, str(ROOT))
     LOG.parent.mkdir(parents=True, exist_ok=True)
     _f = open(LOG, "w", encoding="utf-8", buffering=1)
+    # 可能由 pythonw.exe / 无控制台启动器运行：stdout/stderr 为 None 时重定向到日志文件
+    if sys.stdout is None:
+        sys.stdout = _f
+    if sys.stderr is None:
+        sys.stderr = _f
     log("=== daily run", time.strftime("%Y-%m-%d %H:%M:%S"), "pid", os.getpid(), "===")
     try:
         from tools.wegame_launch import ensure_game_running
