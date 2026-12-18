@@ -1,0 +1,23 @@
+# 本地虚拟环境与缓存
+.venv/
+cache/
+__pycache__/
+*.py[cod]
+
+# 运行时产物 / 含个人数据与 MCP token，绝不入库
+logs/
+screenshots/
+configs/
+EBWebView/
+user_data/
+
+# 模板原始截图（可能含个人信息），按需自行保留
+ok_templates/
+assets/templates/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+*.lnk
+Thumbs.db
+desktop.ini
