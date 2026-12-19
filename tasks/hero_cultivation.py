@@ -127,6 +127,12 @@ def estimate_multiplier_cost(road_or_category: str, multiplier: int) -> dict:
     }
 
 
+def highest_unlocked_difficulty(entries):
+    """Pick the highest number among rows marked available; never return locked ones."""
+    unlocked = [int(row["number"]) for row in entries if not row.get("locked")]
+    return max(unlocked) if unlocked else None
+
+
 class HeroCultivationTask(YirenTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -764,7 +770,7 @@ class HeroCultivationTask(YirenTask):
         threshold = h * 0.19
         for b in boxes:
             name = _norm(getattr(b, "name", ""))
-            m = re.fullmatch(r"难度(\d+)", name)
+            m = re.fullmatch(r"难度(\d+)(?:未解锁|未开放|锁定|已解锁|已开放|可用)?", name)
             if not m:
                 continue
             if b.y + b.height / 2 <= threshold:
@@ -778,7 +784,31 @@ class HeroCultivationTask(YirenTask):
                 by_number[n] = b
         return sorted(by_number.items(), key=lambda item: item[0])
 
-    def _is_difficulty_locked(self, box):
+    def _is_difficulty_locked(self, box, boxes=None):
+        """Prefer explicit OCR words; fall back to the exported lock icon template.
+
+        Examples: OCR「难度3未解锁」or a nearby「未解锁」token is locked;
+        「难度2已解锁/可用」is available without image matching. Current game
+        rows mostly show only a lock glyph, so the template remains the fallback
+        and is still validated against the real fixtures.
+        """
+        name = _norm(getattr(box, "name", ""))
+        if any(k in name for k in ("未解锁", "未开放", "锁定", "尚未解锁", "不可挑战")):
+            return True
+        if any(k in name for k in ("已解锁", "已开放", "可用")):
+            return False
+        if boxes:
+            cy = box.y + getattr(box, "height", 0) / 2
+            tolerance = max(24.0, getattr(box, "height", 0) * 0.9)
+            for other in boxes:
+                if other is box:
+                    continue
+                other_name = _norm(getattr(other, "name", ""))
+                if not any(k in other_name for k in ("未解锁", "未开放", "锁定", "尚未解锁", "不可挑战")):
+                    continue
+                ocy = other.y + getattr(other, "height", 0) / 2
+                if abs(ocy - cy) <= tolerance and abs(getattr(other, "x", 0) - box.x) <= DESIGN_W * 0.12:
+                    return True
         w = getattr(self, "width", None) or DESIGN_W
         sx = w / DESIGN_W
         roi = Box(
@@ -801,7 +831,7 @@ class HeroCultivationTask(YirenTask):
             entries = self._difficulty_entries(boxes)
         scanned = []
         for number, box in sorted(entries, key=lambda x: x[0]):
-            locked = self._is_difficulty_locked(box)
+            locked = self._is_difficulty_locked(box, boxes)
             scanned.append({"number": number, "box": box, "locked": locked})
         return boxes, scanned
 
@@ -811,10 +841,9 @@ class HeroCultivationTask(YirenTask):
             raise RuntimeError(f"难度下拉未识别到任何难度项；OCR: {self._join(boxes)[:220]}")
         state = "，".join(f"难度{x['number']}={'锁' if x['locked'] else '可用'}" for x in entries)
         self.log_info(f"难度识别: {state}")
-        unlocked = [x["number"] for x in entries if not x["locked"]]
-        if not unlocked:
+        highest = highest_unlocked_difficulty(entries)
+        if highest is None:
             raise RuntimeError("难度下拉没有识别到任何未锁定的难度")
-        highest = max(unlocked)
         choice = next(x for x in entries if x["number"] == highest)
         self._tap_box(choice["box"], wait=1.0)
         after = self._join(self._boxes())

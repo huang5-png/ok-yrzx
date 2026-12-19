@@ -95,6 +95,10 @@ class YirenTask(BaseTask):
             return "cultivation_overview"
         if "成长" in t and "挑战" in t and "冒险" in t and "异人推荐等级" not in t:
             return "adventure_map"
+        if "赛季特辑" in t and ("购买特辑" in t or "本赛季结束后刷新" in t):
+            return "season_special"
+        if "订阅赛季" in t and ("赛季奖励进度" in t or "赛季1·风起" in t) and "赛季特辑" not in t:
+            return "season_overview"
         # 大厅 OCR 常同时读到左侧「日常任务/今日活跃度」卡片；必须先看
         # 独有的底部「启程」+其他大厅标记，否则会被误判成日常任务页。
         if "启程" in t and sum(k in t for k in HUB_MARKERS) >= 2:

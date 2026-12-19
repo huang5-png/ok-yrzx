@@ -21,9 +21,11 @@ from tasks.hero_cultivation import (
     _norm as norm_label,
     category_for_target,
     estimate_multiplier_cost,
+    highest_unlocked_difficulty,
     parse_multiplier_ocr,
     road_for_target,
 )
+from tasks.season_pass import find_season_claim_button, find_season_entry
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "ok_templates"
@@ -149,6 +151,38 @@ class TestCultivationLogic(unittest.TestCase):
         self.assertEqual(fake._tap_box.call_count, 2)
         self.assertEqual(fake._tap_box.call_args_list[0].args[0].name, "点击继续")
         self.assertEqual(fake._tap_box.call_args.kwargs["wait"], 1.4)
+
+    def test_difficulty_text_markers_take_priority_and_choose_highest_unlocked(self):
+        fake = bare_task()
+        locked_box = SimpleNamespace(name="难度3未解锁", x=2260, y=360, width=120, height=32)
+        unlocked_box = SimpleNamespace(name="难度2已解锁", x=2260, y=302, width=120, height=32)
+        self.assertTrue(fake._is_difficulty_locked(locked_box))
+        self.assertFalse(fake._is_difficulty_locked(unlocked_box))
+        # Also support OCR returning 未解锁 as a separate nearby token.
+        plain_row = SimpleNamespace(name="难度3", x=2264, y=360, width=80, height=32)
+        marker = SimpleNamespace(name="未解锁", x=2350, y=360, width=90, height=32)
+        self.assertTrue(fake._is_difficulty_locked(plain_row, [plain_row, marker]))
+        rows = [
+            {"number": 1, "locked": False},
+            {"number": 2, "locked": False},
+            {"number": 3, "locked": True},
+        ]
+        self.assertEqual(highest_unlocked_difficulty(rows), 2)
+        self.assertIsNone(highest_unlocked_difficulty([{"number": 3, "locked": True}]))
+
+    def test_season_claim_button_recognition_and_claimed_exclusion(self):
+        boxes = [
+            SimpleNamespace(name="赛季1·风起", x=149, y=304),
+            SimpleNamespace(name="一键领取", x=2024, y=1096),
+            SimpleNamespace(name="已领取", x=2024, y=1096),
+            SimpleNamespace(name="购买特辑", x=2267, y=1096),
+        ]
+        self.assertEqual(find_season_entry(boxes).name, "赛季1·风起")
+        found = find_season_claim_button(boxes)
+        self.assertEqual([b.name for b in found], ["一键领取"])
+        # Real OCR frequently drops the leading 一.
+        self.assertEqual(find_season_claim_button([SimpleNamespace(name="键领取", x=2024, y=1096)])[0].name, "键领取")
+        self.assertEqual(find_season_claim_button(boxes[2:]), [])
 
 
 @unittest.skipUnless(
@@ -278,6 +312,36 @@ class TestCultivationRecognition(unittest.TestCase):
         info, text = self.task._read_multiplier_dialog()
         self.assertEqual(info, {"multiplier": 3, "action_cost": 9, "ticket_cost": 3}, text)
         self.assertEqual(self.task._scene(), "multiplier_dialog")
+
+    def test_season_pass_entry_special_page_and_claim_button_states(self):
+        self._image("season_hub_entry.png")
+        boxes = self.task._boxes()
+        self.assertEqual(self.task._scene(boxes), "hub")
+        self.assertIsNotNone(find_season_entry(boxes), self.task._join(boxes)[:280])
+
+        self._image("season_overview.png")
+        boxes = self.task._boxes()
+        self.assertEqual(self.task._scene(boxes), "season_overview", self.task._join(boxes)[:280])
+        tabs = [b for b in self.task._find(boxes, ("特辑",), exact=True) if b.y > 1440 * 0.65]
+        self.assertEqual(len(tabs), 1)
+
+        self._image("season_special_claimable.png")
+        boxes = self.task._boxes()
+        self.assertEqual(self.task._scene(boxes), "season_special", self.task._join(boxes)[:280])
+        buttons = find_season_claim_button(boxes)
+        self.assertEqual(len(buttons), 1, self.task._join(boxes)[:400])
+        self.assertIn("键领取", buttons[0].name)
+
+        self._image("season_special_claimed.png")
+        boxes = self.task._boxes()
+        self.assertEqual(self.task._scene(boxes), "season_special")
+        self.assertEqual(find_season_claim_button(boxes), [])
+        self.assertIn("购买特辑", self.task._join(boxes))
+
+        self._image("season_reward_popup.png")
+        text = self.task._join(self.task._boxes())
+        self.assertIn("恭喜获得", text)
+        self.assertIn("点击继续", text)
 
     def test_avatar_templates_work_when_roster_order_changes(self):
         self._image("roster_empty.png")
