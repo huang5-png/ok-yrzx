@@ -9,6 +9,7 @@ from ok.task.task import BaseTask
 DESIGN_W, DESIGN_H = 2560, 1440
 
 HUB_MARKERS = ("启程", "日常任务", "仓库", "冒险等级")
+YANWU_CARDS = tuple(f"{e}行研武" for e in ("金", "木", "水", "火", "土"))
 
 
 class YirenTask(BaseTask):
@@ -84,11 +85,13 @@ class YirenTask(BaseTask):
             return "formation"
         if "当前波次" in t or "击败所有敌人" in t:
             return "battle"
-        if "异人推荐等级" in t and "难度" in t:
+        if ("异人推荐等级" in t or "异人等级推荐" in t) and "难度" in t:
             return "cultivation_detail"
         if "修身之路" in t and sum(
             k in t for k in ("基础材料", "异人突破", "法器突破", "异人技能")
         ) >= 3 and "异人推荐等级" not in t:
+            return "cultivation_overview"
+        if "研武之路" in t and sum(k in t for k in YANWU_CARDS) >= 3 and "异人等级推荐" not in t:
             return "cultivation_overview"
         if "成长" in t and "挑战" in t and "冒险" in t and "异人推荐等级" not in t:
             return "adventure_map"
@@ -159,6 +162,30 @@ class YirenTask(BaseTask):
             self.log_info(f"screenshot({name}) skipped: {e}")
 
     # ---------- 通用领奖扫描 ----------
+    def _dismiss_reward_popups(self, label="领奖", max_clicks=12):
+        """Dismiss sequential『恭喜获得…点击继续』cards after claiming a reward.
+
+        Real OCR places『点击继续』at the bottom center (~y=1322 at 2560x1440);
+        clicking it by OCR box is reliable. The button may reappear once per
+        reward item, so keep going until the page is visible again.
+        """
+        closed = 0
+        for _ in range(max_clicks):
+            boxes = self._boxes()
+            text = self._join(boxes)
+            if "恭喜获得" not in text:
+                break
+            cont = [
+                b for b in boxes
+                if any(k in (getattr(b, "name", "") or "") for k in ("点击继续", "点击空白处继续", "点击任意处继续"))
+            ]
+            if not cont:
+                break
+            self.log_info(f"{label}: 奖励弹窗点击『继续』({closed + 1})")
+            self._tap_box(cont[-1], wait=1.4)
+            closed += 1
+        return closed
+
     def _claim_visible(self, max_clicks=6, label="领取"):
         """在当前页面 OCR 查找含“领取”但不含“已领取”的按钮并逐个点击。
         返回点击次数。相同位置连续出现视为点击无效并停止，避免死循环。
@@ -181,4 +208,7 @@ class YirenTask(BaseTask):
             self._tap_box(b, wait=1.6)
             clicks += 1
             last_pos = pos
+            if self._dismiss_reward_popups(label=label):
+                # A successful claim may reveal the next reward in the same slot.
+                last_pos = None
         return clicks

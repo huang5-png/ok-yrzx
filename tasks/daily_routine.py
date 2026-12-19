@@ -11,7 +11,7 @@ class DailyRoutineTask(YirenTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "异人之下日常（一键）"
-        self.description = "进入游戏 → 邮件一键领取 → 活动签到 → 日常任务领奖 → 修身之路PvE自动战斗"
+        self.description = "进入游戏 → 邮件一键领取 → 活动签到 → 日常任务领奖（含今日活跃度100奖励与连续弹窗）→ 修身/研武之路PvE自动战斗"
 
     def reset_to_start(self):
         self.sleep(0.2)

@@ -22,7 +22,12 @@ CATEGORY_CARDS = {
     "法器突破": tuple(f"法器突破·{e}" for e in ELEMENTS),
     "异人技能": tuple(f"异人技能·{e}" for e in ELEMENTS),
 }
-ALL_TARGETS = tuple(t for cards in CATEGORY_CARDS.values() for t in cards)
+XIUZHEN_SKILL_TARGETS = tuple(t for cards in CATEGORY_CARDS.values() for t in cards)
+YANWU_CARDS = tuple(f"{e}行研武" for e in ELEMENTS)
+ROAD_CARDS = {"修身之路": XIUZHEN_SKILL_TARGETS, "研武之路": YANWU_CARDS}
+ALL_TARGETS = XIUZHEN_SKILL_TARGETS + YANWU_CARDS
+TARGET_ROAD = {t: "修身之路" for t in XIUZHEN_SKILL_TARGETS}
+TARGET_ROAD.update({t: "研武之路" for t in YANWU_CARDS})
 CATEGORY_TAP = {
     "基础材料": (360, 1320),
     "异人突破": (800, 1320),
@@ -80,7 +85,16 @@ def category_for_target(target: str) -> str:
     for category, cards in CATEGORY_CARDS.items():
         if target in cards:
             return category
+    if target in YANWU_CARDS:
+        return "研武之路"
     raise ValueError(f"未知副本目标: {target!r}")
+
+
+def road_for_target(target: str) -> str:
+    road = TARGET_ROAD.get(target)
+    if road is None:
+        raise ValueError(f"未知副本目标: {target!r}")
+    return road
 
 
 def parse_multiplier_ocr(text: str):
@@ -96,12 +110,29 @@ def parse_multiplier_ocr(text: str):
     }
 
 
+def estimate_multiplier_cost(road_or_category: str, multiplier: int) -> dict:
+    """Fallback cost when OCR misses one numeric field on the multiplier dialog.
+
+    Live 研武之路 values (2560x1440):
+      x1 action3/permits0, x2 6/2, x3 9/3, x4 12/4, x5 15/5.
+    修身之路 uses action=1*m and the same permit schedule. The caller always
+    prefers OCR-read costs; this formula only fills missing fields.
+    """
+    value = max(0, int(multiplier))
+    action_base = 3 if road_or_category == "研武之路" else 1
+    return {
+        "multiplier": value,
+        "action_cost": action_base * value,
+        "ticket_cost": 0 if value <= 1 else value,
+    }
+
+
 class HeroCultivationTask(YirenTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = "修身之路（自动战斗）"
+        self.name = "修身之路/研武之路（自动战斗）"
         self.description = (
-            "大厅启程→冒险副本→成长→修身之路；识别副本卡片、最高未锁难度、"
+            "大厅启程→冒险副本→成长→修身之路/研武之路；识别副本卡片、最高未锁难度、"
             "最高可用奖励倍数，快捷编队自动战斗，胜利后连续『再次挑战』直到行动力耗尽；"
             "运行中 F11 暂停/继续，F12 停止本次脚本（保留 ok-script GUI/运行时）"
         )
@@ -114,7 +145,7 @@ class HeroCultivationTask(YirenTask):
         self.config_description = {
             "主战角色": "快捷编队的主战位；支持：冯宝宝、如花（双头蛇）、张楚岚、诸葛青、张楚岚（绛宫雷）、夏禾",
             "援助角色": "勾选要出战的援助角色（最多2名，自动忽略主战角重复项与多余项）",
-            "挑战目标": "勾选要刷的副本，按下列顺序循环；每次自动取当前资源可支付的最高奖励倍数",
+            "挑战目标": "勾选要刷的副本（含研武之路五行），按下列顺序循环；修身/研武自动切换，每次取当前资源可支付的最高奖励倍数",
             "最大挑战次数": "0=不限制，一直打到行动力耗尽；也可设 1-200 限制本次最多战斗场数",
         }
         self.config_type = {
@@ -475,8 +506,8 @@ class HeroCultivationTask(YirenTask):
             boxes = self._boxes()
         return boxes
 
-    def _enter_cultivation_from_hub(self):
-        """主界面右下角『启程』→ 冒险地图 → 成长 → 修身之路。
+    def _enter_cultivation_from_hub(self, road="修身之路"):
+        """主界面右下角『启程』→ 冒险地图 → 成长 → 指定道路（修身/研武）。
 
         实测日常任务推进到一半（如行动力 10/20）时同行的『立即前往』会点不动；
         大厅『启程』始终能进冒险副本，因此作为稳定入口。日常页只用于识别/回归，
@@ -500,7 +531,7 @@ class HeroCultivationTask(YirenTask):
             desc="冒险地图（启程后的 PvE 副本页）",
         )
         text = self._join(boxes)
-        if "修身之路" not in text:
+        if road not in text:
             self.log_info("冒险地图: 点击右下角成长图标")
             self._tap(2062, 1250, wait=1.8)
             boxes = self._wait_text(
@@ -508,18 +539,18 @@ class HeroCultivationTask(YirenTask):
                 timeout=8,
                 desc="成长面板",
             )
-        rows = [b for b in boxes if "修身之路" in (getattr(b, "name", "") or "")]
+        rows = [b for b in boxes if road in (getattr(b, "name", "") or "")]
         if not rows:
-            raise RuntimeError(f"找不到修身之路入口；OCR: {self._join(boxes)[:220]}")
+            raise RuntimeError(f"找不到{road}入口；OCR: {self._join(boxes)[:220]}")
         h = getattr(self, "height", None) or DESIGN_H
         row_cy = rows[0].y + rows[0].height / 2
         self._tap(2200, int(round(row_cy * DESIGN_H / h)), wait=2.2)
         self._wait_text(
             lambda b, t: self._scene(b) == "cultivation_overview",
             timeout=10,
-            desc="修身之路总览",
+            desc=f"{road}总览",
         )
-        self.log_info("已进入: 冒险 → 成长 → 修身之路")
+        self.log_info(f"已进入: 冒险 → 成长 → {road}")
 
     def _open_target_card(self, target):
         """From overview (or current detail) open category and click target card."""
@@ -539,8 +570,11 @@ class HeroCultivationTask(YirenTask):
             sc = self._scene(boxes)
         if sc != "cultivation_overview":
             raise RuntimeError(
-                f"不在修身之路总览，当前[{sc}]，OCR: {self._join(boxes)[:180]}"
+                f"不在副本道路总览，当前[{sc}]，OCR: {self._join(boxes)[:180]}"
             )
+        if cat == "研武之路":
+            self._open_yanwu_card(target, boxes)
+            return
         labels = [
             b for b in boxes
             if _norm(b.name) == _norm(cat)
@@ -595,6 +629,69 @@ class HeroCultivationTask(YirenTask):
                 result[name] = b
         return result
 
+    def _visible_yanwu_cards(self, boxes):
+        """Return normalized training-road titles in the bottom horizontal carousel."""
+        h = getattr(self, "height", None) or DESIGN_H
+        wanted = {_norm(name) for name in YANWU_CARDS}
+        result = {}
+        for b in boxes:
+            name = _norm(getattr(b, "name", ""))
+            if name in wanted and b.y > h * 0.76:
+                result[name] = b
+        return result
+
+    def _open_yanwu_card(self, target, boxes):
+        """Locate one of the five cards in the horizontal carousel and open detail.
+
+        The carousel shows four titles at a time. Wheel-up (positive scroll_amount)
+        moves the list left to reveal 土行研武; wheel-down resets to the left end.
+        Selection only opens detail; it does not spend stamina or enter combat.
+        """
+        wanted = _norm(target)
+        self._focus_game()
+        self.scroll(1800, 1280, -20)
+        self.sleep(0.8)
+        found = None
+        found_boxes = None
+        for attempt in range(7):
+            found_boxes = self._boxes()
+            if self._scene(found_boxes) != "cultivation_overview":
+                raise RuntimeError(
+                    f"查找研武卡片时离开总览，OCR: {self._join(found_boxes)[:200]}"
+                )
+            visible = self._visible_yanwu_cards(found_boxes)
+            found = visible.get(wanted)
+            if found is not None:
+                break
+            if attempt < 6:
+                self._focus_game()
+                self.scroll(1800, 1280, 5)
+                self.sleep(0.8)
+        if found is None:
+            raise RuntimeError(
+                f"研武之路总览未识别到 {target!r}；可见卡片: "
+                f"{list(self._visible_yanwu_cards(found_boxes or []).values())}；"
+                f"OCR: {self._join(found_boxes or [])[:240]}"
+            )
+        cx = int(found.x + found.width / 2)
+        cy = int(found.y + found.height / 2)
+        self._focus_game()
+        self.click(cx, cy)
+        self.log_info(f"研武卡片: 识别到 {target} @({cx},{cy})，打开详情")
+
+        def detail_ready(_candidate_boxes, text):
+            normalized = _norm(text)
+            return (
+                wanted in normalized
+                and ("异人等级推荐" in normalized or "异人推荐等级" in normalized)
+                and "难度" in normalized
+                and "请选择本场奖励倍数" not in normalized
+            )
+
+        boxes = self._wait_text(detail_ready, timeout=8.0, interval=0.5, desc=f"{target}详情")
+        self.log_info(f"已选择副本: {target}")
+        return boxes
+
     # --------------------------------------------------------------- multiplier
     def _read_multiplier_dialog(self):
         dlg_boxes = self.ocr(x=0.29, y=0.30, to_x=0.70, to_y=0.68) or []
@@ -629,9 +726,10 @@ class HeroCultivationTask(YirenTask):
         if value <= 0:
             self._tap(1120, 1007, wait=0.8)
             return None
-        action_cost = info["action_cost"] if info["action_cost"] not in (None, 0) else value
+        fallback = estimate_multiplier_cost(category, value)
+        action_cost = info["action_cost"] if info["action_cost"] not in (None, 0) else fallback["action_cost"]
         # x1 needs no permit (the dialog has no permit-cost row at x1).
-        ticket_cost = info["ticket_cost"] if info["ticket_cost"] is not None else (0 if value == 1 else value)
+        ticket_cost = info["ticket_cost"] if info["ticket_cost"] is not None else fallback["ticket_cost"]
         affordable = value > 0 and action_cost is not None and stamina >= action_cost
         if affordable and ticket_cost > 0:
             affordable = tickets is not None and tickets >= ticket_cost
@@ -661,7 +759,9 @@ class HeroCultivationTask(YirenTask):
         """Parse dropdown OCR rows -> list of (number, box) below the header."""
         h = getattr(self, "height", None) or DESIGN_H
         rows = []
-        threshold = h * 0.18
+        # 顶部当前难度（约 y=246）与第一行（约 y=302）只隔56px；排除顶部
+        # 标题/当前值，否则WGC OCR会把顶部难度1也当成下拉项而不展开列表。
+        threshold = h * 0.19
         for b in boxes:
             name = _norm(getattr(b, "name", ""))
             m = re.fullmatch(r"难度(\d+)", name)
@@ -670,16 +770,13 @@ class HeroCultivationTask(YirenTask):
             if b.y + b.height / 2 <= threshold:
                 continue
             rows.append((int(m.group(1)), b))
-        # De-dup repeated OCR tokens of one row by y proximity, keeping best confidence.
-        rows.sort(key=lambda item: item[1].y)
-        dedup = []
+        # One row per number: repeated OCR tokens/top header are discarded in
+        # favour of the lowest (dropdown list) occurrence.
+        by_number = {}
         for n, b in rows:
-            if dedup and abs(b.y - dedup[-1][1].y) < 18:
-                if getattr(b, "confidence", 0) > getattr(dedup[-1][1], "confidence", 0):
-                    dedup[-1] = (n, b)
-            else:
-                dedup.append((n, b))
-        return dedup
+            if n not in by_number or b.y > by_number[n].y:
+                by_number[n] = b
+        return sorted(by_number.items(), key=lambda item: item[0])
 
     def _is_difficulty_locked(self, box):
         w = getattr(self, "width", None) or DESIGN_W
@@ -1137,17 +1234,21 @@ class HeroCultivationTask(YirenTask):
         targets = self._target_settings()
         max_runs = self._max_runs()
         self.log_info(
-            f"修身之路配置: 主战={main} 援助={assists} 目标={targets} "
+            f"修身/研武之路配置: 主战={main} 援助={assists} 目标={targets} "
             f"上限={max_runs if max_runs else '不限（打到行动力耗尽）'}场"
         )
-        self._enter_cultivation_from_hub()
         total = 0
         history = []
+        current_road = None
         while max_runs == 0 or total < max_runs:
             progressed = False
             for target in targets:
                 if max_runs > 0 and total >= max_runs:
                     break
+                road = road_for_target(target)
+                if current_road != road:
+                    self._enter_cultivation_from_hub(road)
+                    current_road = road
                 self._open_target_card(target)
                 difficulty = self._select_difficulty()
                 stamina, tickets, raw = self._read_resources()
@@ -1184,6 +1285,6 @@ class HeroCultivationTask(YirenTask):
             if not progressed:
                 break
         summary = "；".join(history) if history else "无可支付资源的挑战，已跳过"
-        self.log_info(f"修身之路结束: 成功{total}场；{summary}")
+        self.log_info(f"修身/研武之路结束: 成功{total}场；{summary}")
         self.info_set("修身之路汇总", summary)
         return True

@@ -8,7 +8,7 @@ class DailyTasksTask(YirenTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "日常任务领奖"
-        self.description = "主界面点击『日常任务』卡片 → 扫描日常任务/活跃度可领取奖励并领取"
+        self.description = "主界面点击『日常任务』卡片 → 扫描可领取奖励（含今日活跃度100里程碑）→ 自动点继续关闭所有获得奖励弹窗"
 
     def reset_to_start(self):
         self.ensure_hub()

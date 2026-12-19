@@ -16,9 +16,13 @@ from tasks.hero_cultivation import (
     CHARACTER_NAMES,
     HeroCultivationStopped,
     HeroCultivationTask,
+    ROAD_CARDS,
+    YANWU_CARDS,
     _norm as norm_label,
     category_for_target,
+    estimate_multiplier_cost,
     parse_multiplier_ocr,
+    road_for_target,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,14 +40,23 @@ def bare_task(**cfg):
 
 
 class TestCultivationLogic(unittest.TestCase):
-    def test_catalog_has_all_19_dungeons(self):
-        self.assertEqual(len(ALL_TARGETS), 19)
+    def test_catalog_has_all_24_dungeons(self):
+        self.assertEqual(len(ALL_TARGETS), 24)
         self.assertEqual(len(CATEGORY_CARDS["基础材料"]), 4)
         for name in ("异人突破", "法器突破", "异人技能"):
             self.assertEqual(len(CATEGORY_CARDS[name]), 5)
-        self.assertEqual(len(set(ALL_TARGETS)), 19)
+        self.assertEqual(len(set(ROAD_CARDS["修身之路"])), 19)
         self.assertEqual(category_for_target("铜币"), "基础材料")
         self.assertEqual(category_for_target("异人技能·火"), "异人技能")
+        self.assertEqual(YANWU_CARDS, ("金行研武", "木行研武", "水行研武", "火行研武", "土行研武"))
+        self.assertEqual(set(ROAD_CARDS["研武之路"]), set(YANWU_CARDS))
+        self.assertEqual(len(set(ALL_TARGETS)), 24)
+        for target in YANWU_CARDS:
+            self.assertEqual(category_for_target(target), "研武之路")
+            self.assertEqual(road_for_target(target), "研武之路")
+        self.assertEqual(road_for_target("异人经验"), "修身之路")
+        with self.assertRaises(ValueError):
+            road_for_target("不存在")
 
     def test_team_config_supports_aliases_duplicates_and_slot_limit(self):
         task = bare_task(主战角色="张楚岚（绛宫雷）", 援助角色=["如花", "张楚岚（绛宫雷）", "如花（双头蛇）", "夏禾", "诸葛青"])
@@ -63,8 +76,8 @@ class TestCultivationLogic(unittest.TestCase):
             bare_task(主战角色="冯宝宝", 援助角色=["不存在"])._team_settings()
 
     def test_target_config_keeps_priority_deduplicates_and_rejects_unknown(self):
-        task = bare_task(挑战目标=["异人技能·火", "异人经验", "异人技能·火", "铜币"])
-        self.assertEqual(task._target_settings(), ["异人技能·火", "异人经验", "铜币"])
+        task = bare_task(挑战目标=["土行研武", "异人技能·火", "金行研武", "异人经验", "土行研武", "铜币"])
+        self.assertEqual(task._target_settings(), ["土行研武", "异人技能·火", "金行研武", "异人经验", "铜币"])
         with self.assertRaisesRegex(RuntimeError, "未选择任何挑战目标"):
             bare_task(挑战目标=[])._target_settings()
         with self.assertRaisesRegex(RuntimeError, "未知的挑战目标"):
@@ -107,6 +120,35 @@ class TestCultivationLogic(unittest.TestCase):
             parse_multiplier_ocr("奖励倍数x9 行动力消耗 01"),
             {"multiplier": None, "action_cost": 1, "ticket_cost": None},
         )
+
+    def test_yanwu_multiplier_cost_fallback_matches_live_values(self):
+        # Measured on the real 研武之路 dialog: x1..x5 -> action/tickets.
+        expected = {
+            1: (3, 0), 2: (6, 2), 3: (9, 3), 4: (12, 4), 5: (15, 5),
+        }
+        for multiplier, (action, tickets) in expected.items():
+            with self.subTest(multiplier=multiplier):
+                got = estimate_multiplier_cost("研武之路", multiplier)
+                self.assertEqual((got["action_cost"], got["ticket_cost"]), (action, tickets))
+        self.assertEqual(
+            estimate_multiplier_cost("基础材料", 8),
+            {"multiplier": 8, "action_cost": 8, "ticket_cost": 8},
+        )
+        self.assertEqual(estimate_multiplier_cost("研武之路", 1)["ticket_cost"], 0)
+
+    def test_activity_reward_claim_dismisses_all_continue_popups(self):
+        fake = bare_task()
+        popup1 = [SimpleNamespace(name="恭喜获得 280"), SimpleNamespace(name="点击继续")]
+        popup2 = [SimpleNamespace(name="恭喜获得 金鳞币"), SimpleNamespace(name="点击继续")]
+        done = [SimpleNamespace(name="今日活跃度 100/100"), SimpleNamespace(name="已领取")]
+        fake._boxes = MagicMock(side_effect=[popup1, popup2, done])
+        fake._join = lambda boxes: " ".join(b.name for b in boxes)
+        fake._tap_box = MagicMock()
+        closed = fake._dismiss_reward_popups(label="日常任务")
+        self.assertEqual(closed, 2)
+        self.assertEqual(fake._tap_box.call_count, 2)
+        self.assertEqual(fake._tap_box.call_args_list[0].args[0].name, "点击继续")
+        self.assertEqual(fake._tap_box.call_args.kwargs["wait"], 1.4)
 
 
 @unittest.skipUnless(
@@ -203,6 +245,39 @@ class TestCultivationRecognition(unittest.TestCase):
         locked = {n for n, b in entries if self.task._is_difficulty_locked(b)}
         self.assertEqual(locked, {2, 3, 4})
         self.assertEqual(max(n for n, _b in entries if n not in locked), 1)
+
+    def test_yanwu_overview_has_all_five_cards_across_carousel(self):
+        seen = set()
+        for name, expected in (
+            ("yanwu_overview_left.png", ("金行研武", "木行研武", "水行研武", "火行研武")),
+            ("yanwu_overview_right.png", ("木行研武", "水行研武", "火行研武", "土行研武")),
+        ):
+            with self.subTest(name=name):
+                self._image(name)
+                boxes = self.task._boxes()
+                self.assertEqual(self.task._scene(boxes), "cultivation_overview", self.task._join(boxes)[:300])
+                got = set(self.task._visible_yanwu_cards(boxes))
+                expected_norm = {norm_label(x) for x in expected}
+                self.assertEqual(got, expected_norm)
+                seen.update(got)
+        self.assertEqual(seen, {norm_label(x) for x in YANWU_CARDS})
+
+    def test_yanwu_detail_difficulty_locks_and_multiplier_cost_ocr(self):
+        self._image("yanwu_detail_dropdown_locked.png")
+        boxes = self.task._boxes()
+        self.assertEqual(self.task._scene(boxes), "cultivation_detail", self.task._join(boxes)[:300])
+        entries = self.task._difficulty_entries(boxes)
+        self.assertEqual([n for n, _b in entries], [1, 2, 3, 4])
+        locked = {n for n, b in entries if self.task._is_difficulty_locked(b)}
+        self.assertEqual(locked, {2, 3, 4})
+        self.assertEqual(max(n for n, _b in entries if n not in locked), 1)
+        self.assertIn("木行研武", self.task._join(boxes))
+        self.assertIn("消耗", self.task._join(boxes))
+
+        self._image("yanwu_multiplier_x3.png")
+        info, text = self.task._read_multiplier_dialog()
+        self.assertEqual(info, {"multiplier": 3, "action_cost": 9, "ticket_cost": 3}, text)
+        self.assertEqual(self.task._scene(), "multiplier_dialog")
 
     def test_avatar_templates_work_when_roster_order_changes(self):
         self._image("roster_empty.png")
