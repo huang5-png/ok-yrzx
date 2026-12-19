@@ -49,6 +49,9 @@ CHARACTER_NAMES = tuple(AVATAR_FEATURES)
 DEFAULT_MAIN = "冯宝宝"
 DEFAULT_ASSISTS = ["如花（双头蛇）", "张楚岚"]
 DEFAULT_TARGETS = ["异人经验"]
+MULTIPLIER_AUTO = "自动最高可用"
+MULTIPLIER_X1 = "仅 x1"
+MULTIPLIER_POLICIES = (MULTIPLIER_AUTO, MULTIPLIER_X1)
 
 
 class HeroCultivationStopped(Exception):
@@ -133,6 +136,16 @@ def highest_unlocked_difficulty(entries):
     return max(unlocked) if unlocked else None
 
 
+def normalize_multiplier_policy(raw):
+    """Map config aliases to 'auto' (game max) or 'x1' (never raise multiplier)."""
+    token = _norm(raw).lower()
+    if token in ("", "自动最高可用", "自动最高", "自动", "最高可用", "auto", "max"):
+        return "auto"
+    if token in ("仅x1", "只选x1", "只选1倍", "仅1倍", "只打1倍", "x1", "1倍", "1x"):
+        return "x1"
+    raise ValueError(f"奖励倍数策略不受支持: {raw!r}")
+
+
 class HeroCultivationTask(YirenTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -147,18 +160,21 @@ class HeroCultivationTask(YirenTask):
             "援助角色": list(DEFAULT_ASSISTS),
             "挑战目标": list(DEFAULT_TARGETS),
             "最大挑战次数": 0,
+            "奖励倍数策略": MULTIPLIER_AUTO,
         }
         self.config_description = {
             "主战角色": "快捷编队的主战位；支持：冯宝宝、如花（双头蛇）、张楚岚、诸葛青、张楚岚（绛宫雷）、夏禾",
             "援助角色": "勾选要出战的援助角色（最多2名，自动忽略主战角重复项与多余项）",
             "挑战目标": "勾选要刷的副本（含研武之路五行），按下列顺序循环；修身/研武自动切换，每次取当前资源可支付的最高奖励倍数",
             "最大挑战次数": "0=不限制，一直打到行动力耗尽；也可设 1-200 限制本次最多战斗场数",
+            "奖励倍数策略": "自动最高可用=按当前资源让游戏最大按钮选最高倍率；仅 x1=始终只选1倍、不调高（修身/研武通用，独立于挑战次数）",
         }
         self.config_type = {
             "主战角色": {"type": "drop_down", "options": list(CHARACTER_NAMES)},
             "援助角色": {"type": "multi_selection", "options": list(CHARACTER_NAMES)},
             "挑战目标": {"type": "multi_selection", "options": list(ALL_TARGETS)},
             "最大挑战次数": {"min": 0, "max": 200},
+            "奖励倍数策略": {"type": "drop_down", "options": list(MULTIPLIER_POLICIES)},
         }
         self._last_battle_result = None
         self._hotkey_listener = None
@@ -351,6 +367,14 @@ class HeroCultivationTask(YirenTask):
         except (TypeError, ValueError):
             value = 0
         return max(0, min(200, value))
+
+    def _multiplier_policy(self):
+        cfg = getattr(self, "config", None) or {}
+        raw = cfg.get("奖励倍数策略", MULTIPLIER_AUTO)
+        try:
+            return normalize_multiplier_policy(raw)
+        except ValueError:
+            raise RuntimeError(f"奖励倍数策略不受支持: {raw!r}；可选 {list(MULTIPLIER_POLICIES)}")
 
     # -------------------------------------------------------------- OCR utils
     def _wait_text(self, predicate, timeout=12.0, interval=0.6, desc="页面"):
@@ -705,30 +729,48 @@ class HeroCultivationTask(YirenTask):
         return parse_multiplier_ocr(text), text
 
     def _set_max_multiplier(self, category, stamina, tickets):
-        """Use the game's max control and verify the affordable multiplier/cost.
+        """Choose multiplier by configured policy and verify displayed costs.
 
-        Action power pays every run. 行动特许 (action permits) gate multipliers
-        above x1: e.g. 19 stamina + 8 permits -> max control selects x8; after
-        those permits are spent, max control falls back to x1 for 1 stamina.
-        The max control therefore implements the exact highest allowed value.
-        We verify its displayed costs against the HUD before confirming.
+        auto: use the game's max control (highest affordable multiplier).
+        x1:   never press max; keep/default x1, decrement if a previous choice
+              persisted, then confirm only when OCR reads multiplier == 1.
+        Both cultivation roads share this method; only action cost differs.
         """
+        policy = self._multiplier_policy()
         self._tap(1910, 1305, wait=1.0)
         self._wait_text(
             lambda _b, t: "请选择本场奖励倍数" in t,
             timeout=6,
             desc="奖励倍数弹窗",
         )
-        self._tap(1705, 640, wait=0.8)
-        # Dialog text only: avoids reward names/icons behind the mask.
-        info, dlg_text = self._read_multiplier_dialog()
-        if info["multiplier"] is None:
-            self._tap(1705, 640, wait=0.6)
+        if policy == "auto":
+            self._tap(1705, 640, wait=0.8)
+            # Dialog text only: avoids reward names/icons behind the mask.
             info, dlg_text = self._read_multiplier_dialog()
+            if info["multiplier"] is None:
+                self._tap(1705, 640, wait=0.6)
+                info, dlg_text = self._read_multiplier_dialog()
+        else:
+            # Only x1: do NOT click the max button. Normally the dialog opens
+            # at x1 already; if a higher value persisted, decrement explicitly.
+            info, dlg_text = self._read_multiplier_dialog()
+            for _ in range(3):
+                if info["multiplier"] is not None:
+                    break
+                self.sleep(0.4)
+                info, dlg_text = self._read_multiplier_dialog()
+            for _ in range(15):
+                if info["multiplier"] == 1:
+                    break
+                self._tap(985, 640, wait=0.35)
+                info, dlg_text = self._read_multiplier_dialog()
         value = info["multiplier"]
         if value is None:
             self._tap(1120, 1007, wait=0.8)
             raise RuntimeError(f"奖励倍数弹窗未能识别倍率数值: {dlg_text[:220]}")
+        if policy == "x1" and value != 1:
+            self._tap(1120, 1007, wait=0.8)
+            raise RuntimeError(f"倍数策略仅x1，但未能把弹窗降到x1（读到x{value}）: {dlg_text[:180]}")
         if value <= 0:
             self._tap(1120, 1007, wait=0.8)
             return None
@@ -753,8 +795,11 @@ class HeroCultivationTask(YirenTask):
         shown = int(m.group(1)) if m else None
         if shown is not None and shown != value:
             self.log_warning(f"奖励倍数确认后界面为 x{shown}，弹窗读到 x{value}")
+            if policy == "x1":
+                raise RuntimeError(f"倍数策略仅x1，但确认后界面显示x{shown}")
+        mode = "仅x1（未调用最大按钮）" if policy == "x1" else "自动取最高可用"
         self.log_info(
-            f"奖励倍数: 自动取最高可用 x{value}（行动力-{action_cost}"
+            f"奖励倍数: {mode} x{value}（行动力-{action_cost}"
             + (f"，行动特许-{ticket_cost}" if ticket_cost > 0 else "")
             + "）"
         )
@@ -1262,9 +1307,11 @@ class HeroCultivationTask(YirenTask):
         main, assists = self._team_settings()
         targets = self._target_settings()
         max_runs = self._max_runs()
+        policy = self._multiplier_policy()
         self.log_info(
             f"修身/研武之路配置: 主战={main} 援助={assists} 目标={targets} "
-            f"上限={max_runs if max_runs else '不限（打到行动力耗尽）'}场"
+            f"上限={max_runs if max_runs else '不限（打到行动力耗尽）'}场 "
+            f"倍数策略={'仅x1' if policy == 'x1' else '自动最高可用'}"
         )
         total = 0
         history = []

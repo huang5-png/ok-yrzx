@@ -16,12 +16,15 @@ from tasks.hero_cultivation import (
     CHARACTER_NAMES,
     HeroCultivationStopped,
     HeroCultivationTask,
+    MULTIPLIER_AUTO,
+    MULTIPLIER_X1,
     ROAD_CARDS,
     YANWU_CARDS,
     _norm as norm_label,
     category_for_target,
     estimate_multiplier_cost,
     highest_unlocked_difficulty,
+    normalize_multiplier_policy,
     parse_multiplier_ocr,
     road_for_target,
 )
@@ -137,6 +140,65 @@ class TestCultivationLogic(unittest.TestCase):
             {"multiplier": 8, "action_cost": 8, "ticket_cost": 8},
         )
         self.assertEqual(estimate_multiplier_cost("研武之路", 1)["ticket_cost"], 0)
+
+    def test_multiplier_policy_config_defaults_aliases_and_invalid(self):
+        self.assertEqual(MULTIPLIER_AUTO, "自动最高可用")
+        self.assertEqual(MULTIPLIER_X1, "仅 x1")
+        self.assertEqual(bare_task()._multiplier_policy(), "auto")
+        self.assertEqual(bare_task(奖励倍数策略="自动最高可用")._multiplier_policy(), "auto")
+        self.assertEqual(bare_task(奖励倍数策略="最高可用")._multiplier_policy(), "auto")
+        self.assertEqual(bare_task(奖励倍数策略="仅 x1")._multiplier_policy(), "x1")
+        self.assertEqual(bare_task(奖励倍数策略="只选1倍")._multiplier_policy(), "x1")
+        self.assertEqual(normalize_multiplier_policy("X1"), "x1")
+        with self.assertRaisesRegex(RuntimeError, "奖励倍数策略不受支持"):
+            bare_task(奖励倍数策略="随便")._multiplier_policy()
+
+    def _mock_multiplier_task(self, policy):
+        task = bare_task(奖励倍数策略=policy)
+        task._tap = MagicMock()
+        task._wait_text = MagicMock()
+        task._read_multiplier_dialog = MagicMock()
+        task._boxes = MagicMock(return_value=[])
+        task.sleep = MagicMock()
+        return task
+
+    def test_multiplier_strategy_auto_uses_max_but_x1_never_clicks_max(self):
+        # Auto (default/legacy behavior): press max -> x3 -> pay 9 action, 3 permits.
+        auto = self._mock_multiplier_task("自动最高可用")
+        auto._read_multiplier_dialog.return_value = (
+            {"multiplier": 3, "action_cost": 9, "ticket_cost": 3}, "dialog x3"
+        )
+        got_auto = auto._set_max_multiplier("研武之路", 9, 9)
+        self.assertEqual(got_auto, {"multiplier": 3, "action_cost": 9, "ticket_cost": 3})
+        auto_positions = [c.args[:2] for c in auto._tap.call_args_list]
+        self.assertIn((1705, 640), auto_positions)
+        self.assertIn((1440, 1006), auto_positions)
+        self.assertNotIn((985, 640), auto_positions)
+
+        # x1 policy: never press max. If dialog persisted at x3, decrement twice to x1.
+        only1 = self._mock_multiplier_task("仅 x1")
+        only1._read_multiplier_dialog.side_effect = [
+            ({"multiplier": 3, "action_cost": 9, "ticket_cost": 3}, "dialog x3"),
+            ({"multiplier": 2, "action_cost": 6, "ticket_cost": 2}, "dialog x2"),
+            ({"multiplier": 1, "action_cost": 3, "ticket_cost": None}, "dialog x1"),
+        ]
+        got_x1 = only1._set_max_multiplier("研武之路", 9, 9)
+        self.assertEqual(got_x1, {"multiplier": 1, "action_cost": 3, "ticket_cost": 0})
+        x1_positions = [c.args[:2] for c in only1._tap.call_args_list]
+        self.assertNotIn((1705, 640), x1_positions)
+        self.assertEqual(x1_positions.count((985, 640)), 2)
+        self.assertIn((1440, 1006), x1_positions)
+
+        # Already at x1: simply confirm, no max/minus manipulation.
+        fresh = self._mock_multiplier_task("仅 x1")
+        fresh._read_multiplier_dialog.return_value = (
+            {"multiplier": 1, "action_cost": 1, "ticket_cost": None}, "dialog x1"
+        )
+        got_xiuzhen = fresh._set_max_multiplier("基础材料", 9, 9)
+        self.assertEqual(got_xiuzhen, {"multiplier": 1, "action_cost": 1, "ticket_cost": 0})
+        fresh_positions = [c.args[:2] for c in fresh._tap.call_args_list]
+        self.assertNotIn((1705, 640), fresh_positions)
+        self.assertNotIn((985, 640), fresh_positions)
 
     def test_activity_reward_claim_dismisses_all_continue_popups(self):
         fake = bare_task()
