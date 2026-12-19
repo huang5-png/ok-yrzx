@@ -246,6 +246,17 @@ class TestCultivationLogic(unittest.TestCase):
         self.assertEqual(find_season_claim_button([SimpleNamespace(name="键领取", x=2024, y=1096)])[0].name, "键领取")
         self.assertEqual(find_season_claim_button(boxes[2:]), [])
 
+    def test_daily_routine_order_mail_then_battle_then_claims(self):
+        from tasks.daily_routine import DAILY_STEPS
+
+        labels = [label for label, _cls in DAILY_STEPS]
+        self.assertEqual(
+            labels,
+            ["进入游戏", "领取邮件", "修身/研武之路", "活动签到", "日常任务领奖", "赛季通行证"],
+        )
+        self.assertLess(labels.index("领取邮件"), labels.index("修身/研武之路"))
+        self.assertEqual(labels[-2:], ["日常任务领奖", "赛季通行证"])
+
 
 @unittest.skipUnless(
     HAS_PRIVATE_FIXTURES,
