@@ -1,0 +1,78 @@
+name: Build PyAppify
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build and publish (e.g. v0.7.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    if: ${{ github.repository_owner == 'huang5-png' }}
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      PYTHONIOENCODING: 'UTF-8'
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+
+      - name: Verify version-specific release notes exist
+        shell: pwsh
+        run: |
+          $notes = "release_notes/$env:RELEASE_TAG.md"
+          if (-not (Test-Path -LiteralPath $notes)) {
+            Write-Error "Missing current-version release notes: $notes"
+            exit 1
+          }
+          Get-Content -LiteralPath $notes -Encoding utf8 | Select-Object -First 30
+
+      - name: Build official PyAppify installers and update packages
+        uses: ok-oldking/pyappify-action@b5cdc88a19d855e43e60810f1d93e1638f991323
+        with:
+          version: v2.0.1
+          add_version_name: true
+          package_update: true
+
+      - name: List built artifacts
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'pyappify_dist')) {
+            Write-Error 'pyappify_dist was not produced'
+            exit 1
+          }
+          Get-ChildItem -LiteralPath 'pyappify_dist' -File |
+            Select-Object Name, Length |
+            Format-Table -AutoSize
+
+      - name: Publish GitHub Release (current version notes only)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ok-yrzx ${{ env.RELEASE_TAG }} — PyAppify 安装版
+          body_path: release_notes/${{ env.RELEASE_TAG }}.md
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
+          draft: false
+          fail_on_unmatched_files: true
+          files: pyappify_dist/*
+
+      - name: Trigger MirrorChyan upload and release-note sync
+        if: ${{ !contains(env.RELEASE_TAG, '-') }}
+        shell: bash
+        run: |
+          gh workflow run mirrorchyan_release.yml --repo "$GITHUB_REPOSITORY" -f tag="$RELEASE_TAG"
+          gh workflow run mirrorchyan_release_note.yml --repo "$GITHUB_REPOSITORY" -f tag="$RELEASE_TAG"
+        env:
+          GH_TOKEN: ${{ github.token }}

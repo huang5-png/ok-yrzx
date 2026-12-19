@@ -18,7 +18,7 @@ GAME_PATH = GAME_DIR / GAME_EXE
 GAME_CLASS = "UnityWndClass"
 
 config = {
-    "version": "0.6.0",
+    "version": "0.7.0",
     "gui_title": "ok-yrzx · 异人之下日常助手",
     "game_name": "异人之下",
     "gui_icon": str(RESOURCE_ROOT / "icons" / "icon.png"),
@@ -34,14 +34,10 @@ config = {
         "hwnd_class": GAME_CLASS,
         # 实测 WGC 比 BitBlt_RenderFull 抓帧快约 3.8 倍；WGC 启动失败会自动回退
         "capture_method": ["WGC", "BitBlt_RenderFull", "BitBlt", "DXGI"],
-        # 优先前台真实输入，PostMessage 类作为备选
-        "interaction": [
-            "Pynput",
-            "PyDirect",
-            "ForegroundPostMessage",
-            "PostMessage",
-            "Genshin",
-        ],
+        # 仅保留可用候选：Pynput已实测；PyDirect可按需显式选择。
+        # PostMessage按真实光标命中不可指定坐标；ForegroundPostMessage会移动
+        # 真实光标、BlockInput锁键鼠并卡死，二者已从GUI选项中移除。
+        "interaction": ["Pynput", "PyDirect"],
         "start_exe": False,
         "calculate_pc_exe_path": str(GAME_PATH),
     },

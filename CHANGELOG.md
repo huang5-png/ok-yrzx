@@ -1,10 +1,13 @@
 # 更新日志
 
-## 未发布（main）
+## v0.7.0 — PyAppify 安装版与 Mirror酱应用内更新（2026-12-19）
 
-- 合并 MirrorChyan 官方接入 PR #2：`.github/workflows/mirrorchyan_release.yml` 上传 Release 包、`mirrorchyan_release_note.yml` 同步更新日志；`config.py` 设置官方 RID `mirrorchyan_rid: "ok-yrzx"`。
-- 新增 `pyappify.yml`：单 `Standard` profile，入口 `start_gui.py`、管理员UAC/Python3.12/Pythonw、MirrorChyan（RID `ok-yrzx`）优先 + GitHub 回退。为后续官方 PyAppify 打包/应用内更新源准备；现有 v0.6.0 PyInstaller 便携包仍可在 Mirror 网页下载。
-- README 下载区增加 Mirror酱高速下载入口；所有 Release 说明底部附“已有 Mirror酱 CDK？前往 Mirror酱高速下载”推荐链接。GitHub Releases 仍免费提供，Mirror酱为可选第三方付费加速，不强制。
+- **升级 ok-script 3.0.28 → 3.0.29**：包含避免更新/捕获丢失时重复启动 Windows 游戏、校验 WebRTC/CDP 视口、UI日志订阅失败不影响文件日志等上游修复；31项回归全部通过。
+- **官方 PyAppify 构建流水线**：新增 `.github/workflows/pyappify_build.yml`，使用 `ok-oldking/pyappify-action@v2.0.1` 按 `pyappify.yml` 生成安装包、HTTP更新安装包、完整便携ZIP、更新清单，并创建 GitHub Release 后自动触发 MirrorChyan 上传/日志同步。
+- **应用内 Mirror酱更新源可用**：官方 RID `mirrorchyan_rid: "ok-yrzx"`；PyAppify 启动器运行时 ok-script 在 GUI「关于」页显示 Mirror酱 CD-KEY/更新源设置，Mirror 优先、GitHub 回退。旧 v0.6.0 PyInstaller 便携包不具备应用内更新，继续仅作为历史版本。
+- **删除不可用交互方式**：GUI交互列表从 `Pynput/PyDirect/ForegroundPostMessage/PostMessage/Genshin` 缩减为 `Pynput/PyDirect`；PostMessage 实测不能命中指定坐标，ForegroundPostMessage 会移动真实光标/BlockInput并卡死，Genshin 未适配。
+- **Release 说明按版本独立**：`release_notes/vX.Y.Z.md` 只写当前版本更新，不把 CHANGELOG 历史全文塞入 Release；v0.6.0、v0.5.0 也已在线清理。
+- MirrorChyan 官方上传 PR #2 已合并；README 与 Release 底部提供可选 Mirror酱高速下载链接，GitHub Releases 仍免费提供。
 
 ## v0.6.0 — 独立便携版（2026-12-19）
 
