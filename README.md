@@ -15,8 +15,8 @@
 
 ## 下载与首次发布
 
-- 最新版见 [GitHub Releases](https://github.com/huang5-png/ok-yrzx/releases)；首个公开测试版 `v0.5.0` 提供两个启动器和完整源码部署包。Release 页面与 [CHANGELOG.md](CHANGELOG.md) 会列明功能和已知限制。
-- `ok-yrzx.exe` / `ok-yrzx-daily.exe` 是轻量启动器，**不是自带 Python 的独立安装程序**：请下载完整 ZIP 或克隆源码，按下面步骤在解压目录建立 `.venv` 并安装 `requirements.txt`，再双击启动器。
+- 最新版见 [GitHub Releases](https://github.com/huang5-png/ok-yrzx/releases)；首个公开测试版 `v0.5.0` 提供 **GUI 启动器 `ok-yrzx.exe`** 和完整源码部署包。Release 页面与 [CHANGELOG.md](CHANGELOG.md) 会列明功能和已知限制。
+- `ok-yrzx.exe` 是 GUI 轻量启动器，**不是自带 Python 的独立安装程序**：请下载完整 ZIP 或克隆源码，按下面步骤在解压目录建立 `.venv` 并安装 `requirements.txt`，再双击启动器打开图形界面。
 - 反馈 Bug 请到 [Issues](https://github.com/huang5-png/ok-yrzx/issues)，附版本、脱敏日志、复现步骤，不要公开账号隐私或 MCP token。
 
 ## 从 GitHub 安装（给想跑/想改的人）
@@ -37,8 +37,7 @@ py -3.12 -m venv .venv
 | 入口 | 作用 |
 |---|---|
 | `ok-yrzx.exe`（双击） | **图形界面启动器**：内嵌冯宝宝图标 + requireAdministrator 清单，双击弹 UAC 后打开 ok-script GUI（等价于 `start_gui.py`） |
-| `ok-yrzx-daily.exe`（双击） | **一键日常启动器**：弹 UAC → 若游戏没开则自动走 WeGame 点「启动」→ 无界面跑完日常 → 保留游戏打开（等价于 `run_daily.py`；也支持 `ok-yrzx.exe daily`） |
-| `run_daily.py` | **一键日常（推荐）**：自动提权(UAC) → 游戏没开就走 WeGame 点「启动」→ 等窗口就绪 → 无界面跑完整日常 → 退出脚本但**保留游戏打开** |
+| `run_daily.py`（开发者 CLI） | 高级/无界面入口：自动提权(UAC) → 游戏没开就走 WeGame 点「启动」→ 等窗口就绪 → 无界面跑完整日常 → 退出脚本但**保留游戏打开**；不提供独立一键日常 EXE |
 | `start_gui.py` / 桌面快捷方式 `ok-yrzx` | 打开 ok-script 图形界面，手动点任务卡片运行（同样自动提权） |
 | `start_mcp.py` | 开发用：启动本机 MCP（默认 8765），给 AI/开发工具连接 |
 
@@ -144,11 +143,10 @@ F:\ok-yrzx\.venv\Scripts\pythonw.exe F:\ok-yrzx\start_gui.py
 
 ### exe 启动器说明
 
-- `ok-yrzx.exe` 与 `ok-yrzx-daily.exe` 是同一个用 .NET Framework `csc.exe` 编译的极薄启动器（源码在 `launcher/`，约 150KB，内嵌 `icons/icon.ico`），只负责用 `.venv\Scripts\pythonw.exe` 启动对应脚本并继承管理员权限，不打包 Python 运行时，所以**必须保留 `.venv` 和项目文件在同一目录**。
+- `ok-yrzx.exe` 是用 .NET Framework `csc.exe` 编译的极薄 **GUI 启动器**（源码在 `launcher/`，约 150KB，内嵌 `icons/icon.ico`），只负责用 `.venv\Scripts\pythonw.exe` 启动 `start_gui.py` 并继承管理员权限，不打包 Python 运行时，所以**必须保留 `.venv` 和项目文件在同一目录**。公开版本不再附带 `ok-yrzx-daily.exe`；需要无界面日常的开发者可直接运行 `run_daily.py`。
 - 自己重新编译：
   ```powershell
   csc /target:winexe /win32icon:icons\icon.ico /win32manifest:launcher\app.manifest /r:System.dll /r:System.Windows.Forms.dll /out:ok-yrzx.exe launcher\Program.cs
-  copy ok-yrzx.exe ok-yrzx-daily.exe
   ```
 
 ## 已实测（2026-12-18 晚 ~ 12-19 凌晨）

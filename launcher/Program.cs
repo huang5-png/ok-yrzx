@@ -19,16 +19,9 @@ internal static class Program
     {
         string exePath = Assembly.GetExecutingAssembly().Location;
         string dir = Path.GetDirectoryName(Path.GetFullPath(exePath));
-        string selfName = Path.GetFileNameWithoutExtension(exePath).ToLowerInvariant();
-        bool daily = selfName.Contains("daily");
-        foreach (string a in args)
-        {
-            string lower = a.ToLowerInvariant();
-            if (lower == "daily" || lower == "--daily") daily = true;
-            if (lower == "gui" || lower == "--gui") daily = false;
-        }
-
-        string script = Path.Combine(dir, daily ? "run_daily.py" : "start_gui.py");
+        // Public launcher is GUI-only. Headless daily runs remain available to
+        // developers via run_daily.py, but no separate daily-launcher EXE ships.
+        string script = Path.Combine(dir, "start_gui.py");
         string pythonw = Path.Combine(dir, Path.Combine(".venv", Path.Combine("Scripts", "pythonw.exe")));
         if (!File.Exists(pythonw) || !File.Exists(script))
         {
