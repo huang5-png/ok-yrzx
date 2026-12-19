@@ -30,6 +30,14 @@
 
   <a href="https://qm.qq.com/q/9zqdEERReM"><img src="assets/community/qq_group_1140866837.png" alt="ok-yrzx交流群二维码" width="280"></a>
 
+### 🚀 Mirror酱高速下载（可选）
+
+如果 GitHub 下载较慢或失败，可使用第三方 **Mirror酱（MirrorChyan）** 的高速下载：
+
+- **已有 Mirror酱 CDK？[前往 Mirror酱高速下载 ok-yrzx](https://mirrorchyan.com/zh/projects?rid=ok-yrzx)**
+- 首次使用 Mirror酱？可在 [ok-yrzx Mirror酱项目页](https://mirrorchyan.com/zh/projects?rid=ok-yrzx) 了解 CDK 订阅后下载；一个 CDK 可订阅多个已接入的应用。
+- Mirror酱是独立的可选付费下载加速服务；**GitHub Releases 继续免费提供下载，不强制使用 Mirror酱**。
+
 ## 从 GitHub 安装（给想跑/想改的人）
 
 ```powershell
