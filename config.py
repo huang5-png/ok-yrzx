@@ -25,6 +25,7 @@ config = {
     "gui": {"type": "qt"},
     "debug": False,
     "use_gui": True,
+    "mirrorchyan_rid": "ok-yrzx",
     "config_folder": str(ROOT / "configs"),
     "screenshots_folder": str(ROOT / "screenshots"),
     "windows": {
