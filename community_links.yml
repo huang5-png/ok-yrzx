@@ -1,8 +1,6 @@
 # ok-yrzx 非官方社区反馈群。
-# 群号已登记；请群主/管理员在 QQ 群设置中复制真实“分享群链接”
-# (通常形如 https://qm.qq.com/q/XXXXXXXX)，填入 url 后再提交到官网 Community。
-# 纯群号不能拼成官方邀请链接；ok-websites 生成器只接受真实 https 邀请 URL。
+# 真实邀请链接来自群名片二维码：群名 ok-yrzx交流群 / 群号 1140866837。
 qq_groups:
-  - name: ok-yrzx 非官方反馈群
+  - name: ok-yrzx交流群
+    url: https://qm.qq.com/q/9zqdEERReM
     number: "1140866837"
-    # url: "https://qm.qq.com/q/REPLACE_WITH_REAL_INVITE_CODE"

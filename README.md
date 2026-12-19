@@ -18,7 +18,9 @@
 - 最新版见 [GitHub Releases](https://github.com/huang5-png/ok-yrzx/releases)；首个公开测试版 `v0.5.0` 提供 **GUI 启动器 `ok-yrzx.exe`** 和完整源码部署包。Release 页面与 [CHANGELOG.md](CHANGELOG.md) 会列明功能和已知限制。
 - `ok-yrzx.exe` 是 GUI 轻量启动器，**不是自带 Python 的独立安装程序**：请下载完整 ZIP 或克隆源码，按下面步骤在解压目录建立 `.venv` 并安装 `requirements.txt`，再双击启动器打开图形界面。
 - 反馈 Bug 请到 [Issues](https://github.com/huang5-png/ok-yrzx/issues)，附版本、脱敏日志、复现步骤，不要公开账号隐私或 MCP token。
-- 社区反馈 QQ 群：**1140866837**（非官方反馈群；群邀请链接待群主补充，加入后请先看 DISCLAIMER.md）。
+- 社区反馈 QQ 群：**ok-yrzx交流群 · 1140866837**，[点击链接直接加群](https://qm.qq.com/q/9zqdEERReM)。加入后请先看 [DISCLAIMER.md](DISCLAIMER.md)，群内禁止账号交易、代练广告和泄露隐私。
+
+  <a href="https://qm.qq.com/q/9zqdEERReM"><img src="assets/community/qq_group_1140866837.png" alt="ok-yrzx交流群二维码" width="280"></a>
 
 ## 从 GitHub 安装（给想跑/想改的人）
 
