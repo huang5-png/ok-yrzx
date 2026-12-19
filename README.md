@@ -244,3 +244,8 @@ F:\ok-yrzx\
 - 冻结入口仍是 `start_gui.py`；`config.py` 在 `sys.frozen` 下把 `sys.executable` 同级目录作为可写 ROOT，把 PyInstaller `_internal`（`sys._MEIPASS`）作为只读资源根，因此模板、图标、OCR模型从包内读取而配置/日志写到EXE旁。
 - 构建环境：Python 3.12 + requirements.txt + PyInstaller 6.17（含 hooks-contrib、pefile、altgraph、pywin32-ctypes 等构建依赖）。使用 `--onedir --windowed --uac-admin --icon icons/icon.ico --collect-all ok --collect-all onnxocr --collect-all pyappify --collect-submodules tasks`，并加入 `assets/templates`、`icons/icon.png`、`icons/icon.ico`、`DISCLAIMER.md`、`LICENSE`、`community_links.yml`。
 - 发布目录根额外复制 `README.md`、`DISCLAIMER.md`、`LICENSE` 与 `packaging/使用说明.txt`，整体压缩为 `ok-yrzx-v0.6.0-win64-portable.zip`。PyInstaller one-dir产物必须整目录分发。
+
+### Mirror酱分发与 PyAppify 配置
+
+- `config.py` 已配置官方资源 RID `mirrorchyan_rid: "ok-yrzx"`；`.github/workflows/mirrorchyan_release.yml` / `mirrorchyan_release_note.yml` 在 GitHub Release 发布/编辑时同步稳定版或预发布版到 MirrorChyan，上传密钥只保存在仓库 Actions Secret `MirrorChyanUploadToken`。
+- `pyappify.yml` 为官方 PyAppify 打包/更新器配置：`Standard` profile、`main_script: start_gui.py`、管理员UAC、Python 3.12、`requirements.txt`、MirrorChyan RID `ok-yrzx` 优先 + GitHub 更新源回退。当前仓库的 v0.6.0 便携包是 PyInstaller 构建，用户可在 [Mirror酱项目页](https://mirrorchyan.com/zh/projects?rid=ok-yrzx) 获取；PyAppify 安装器/应用内 CD-KEY 更新需要在后续 Release 中使用该配置构建对应包型。

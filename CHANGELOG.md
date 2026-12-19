@@ -1,5 +1,10 @@
 # 更新日志
 
+## 未发布（main）
+
+- 合并 MirrorChyan 官方接入 PR #2：`.github/workflows/mirrorchyan_release.yml` 上传 Release 包、`mirrorchyan_release_note.yml` 同步更新日志；`config.py` 设置官方 RID `mirrorchyan_rid: "ok-yrzx"`。
+- 新增 `pyappify.yml`：单 `Standard` profile，入口 `start_gui.py`、管理员UAC/Python3.12/Pythonw、MirrorChyan（RID `ok-yrzx`）优先 + GitHub 回退。为后续官方 PyAppify 打包/应用内更新源准备；现有 v0.6.0 PyInstaller 便携包仍可在 Mirror 网页下载。
+
 ## v0.6.0 — 独立便携版（2026-12-19）
 
 - **完整自包含 Windows x64 GUI 便携包**：`ok-yrzx-v0.6.0-win64-portable.zip` 内含 PyInstaller one-dir（Python 3.12、ok-script 3.0.28、PySide6、OpenCV、ONNX Runtime、onnxocr 模型、模板资源）。用户下载解压后直接双击 `ok-yrzx.exe`，不需要 Python/.venv/pip；首次运行自动请求管理员权限，配置/日志/截图位于解压目录。
