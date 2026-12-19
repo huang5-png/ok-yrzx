@@ -1,8 +1,15 @@
-# ok-yrzx —— 《异人之下》日常自动化（ok-script）
+<p align="center">
+  <img src="icons/icon_512.png" alt="ok-yrzx 应用图标" width="200">
+</p>
+
+<h1 align="center">ok-yrzx —— 《异人之下》日常自动化（ok-script）</h1>
 
 用 ok-script 3.0.28 写的《异人之下》PC 端日常脚本（2560×1440 全屏）。纯视觉 OCR + 真实键鼠输入，不读内存、不改游戏文件。
 
-[![Latest Release](https://img.shields.io/github/v/release/huang5-png/ok-yrzx?include_prereleases&label=release)](https://github.com/huang5-png/ok-yrzx/releases) [![License](https://img.shields.io/github/license/huang5-png/ok-yrzx)](LICENSE)
+<p align="center">
+  <a href="https://github.com/huang5-png/ok-yrzx/releases"><img src="https://img.shields.io/github/v/release/huang5-png/ok-yrzx?include_prereleases&label=release" alt="Latest Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/huang5-png/ok-yrzx" alt="License"></a>
+</p>
 
 > [!WARNING]
 > **免责声明（请先阅读全文 [DISCLAIMER.md](DISCLAIMER.md)）**：本项目是非官方、独立的第三方学习/自动化研究项目，基于 [ok-script](https://github.com/ok-oldking/ok-script) 开发，与《异人之下》开发商、发行商、运营方无任何关联或授权，也不是 ok-script 官方产品。游戏自动化可能违反用户协议并导致账号处罚，作者不保证不封号、不检测或持续可用；是否使用由你自行判断并承担全部风险。请勿上传含账号信息的日志、截图、配置或令牌。
