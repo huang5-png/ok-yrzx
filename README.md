@@ -15,8 +15,9 @@
 
 ## 下载与首次发布
 
-- 最新版见 [GitHub Releases](https://github.com/huang5-png/ok-yrzx/releases)；首个公开测试版 `v0.5.0` 提供 **GUI 启动器 `ok-yrzx.exe`** 和完整源码部署包。Release 页面与 [CHANGELOG.md](CHANGELOG.md) 会列明功能和已知限制。
-- `ok-yrzx.exe` 是 GUI 轻量启动器，**不是自带 Python 的独立安装程序**：请下载完整 ZIP 或克隆源码，按下面步骤在解压目录建立 `.venv` 并安装 `requirements.txt`，再双击启动器打开图形界面。
+- 最新版见 [GitHub Releases](https://github.com/huang5-png/ok-yrzx/releases)。**推荐普通用户下载 `v0.6.0` 的 `ok-yrzx-v0.6.0-win64-portable.zip` 独立便携包**：下载后解压整个目录，双击里面的 `ok-yrzx.exe` 即可使用，**不需要安装 Python、创建 `.venv` 或 pip install**。包内自带 Python 运行时、ok-script、PySide6、OpenCV、ONNX Runtime 与 OCR 模型。
+- 独立便携包解压后可见 `ok-yrzx.exe`、`_internal/`、`使用说明.txt`、`README.md`、`DISCLAIMER.md`；必须保留 `_internal` 与 EXE 同级，不要只复制 EXE。建议解压到普通用户可写目录；首次运行会请求管理员 UAC，并在同级生成 configs/logs/screenshots/cache。
+- 仓库根目录跟踪的 `ok-yrzx.exe`（薄启动器）和源码 ZIP 主要给想运行源码/开发的用户；它们需要 `.venv` 和 `requirements.txt`。公开 Release 仍只提供 GUI 版本，不提供一键日常 EXE。
 - 反馈 Bug 请到 [Issues](https://github.com/huang5-png/ok-yrzx/issues)，附版本、脱敏日志、复现步骤，不要公开账号隐私或 MCP token。
 - 社区反馈 QQ 群：**ok-yrzx交流群 · 1140866837**，[点击链接直接加群](https://qm.qq.com/q/9zqdEERReM)。加入后请先看 [DISCLAIMER.md](DISCLAIMER.md)，群内禁止账号交易、代练广告和泄露隐私。
 
@@ -230,3 +231,9 @@ F:\ok-yrzx\
    pwsh -NoProfile -ExecutionPolicy Bypass -File tools\record_ffmpeg.ps1 -AutoStart -Seconds 20 -Fps 60 -Encoder nvenc
    ```
 5. 实测本项目 RTX 4060 Laptop：3秒定时测试 Auto/NVENC，输出 H.264 2560×1440@30、98帧/3.27秒可正常 ffprobe；不依赖 NVIDIA 的菜单录像/显示切换捕获。演示片仍建议分段：先在HUD出现后开录战斗到胜利，再用已有菜单片段一起剪辑；不要在未打码情况下公开整段桌面录像。
+
+## 独立便携包构建（维护者）
+
+- 冻结入口仍是 `start_gui.py`；`config.py` 在 `sys.frozen` 下把 `sys.executable` 同级目录作为可写 ROOT，把 PyInstaller `_internal`（`sys._MEIPASS`）作为只读资源根，因此模板、图标、OCR模型从包内读取而配置/日志写到EXE旁。
+- 构建环境：Python 3.12 + requirements.txt + PyInstaller 6.17（含 hooks-contrib、pefile、altgraph、pywin32-ctypes 等构建依赖）。使用 `--onedir --windowed --uac-admin --icon icons/icon.ico --collect-all ok --collect-all onnxocr --collect-all pyappify --collect-submodules tasks`，并加入 `assets/templates`、`icons/icon.png`、`icons/icon.ico`、`DISCLAIMER.md`、`LICENSE`、`community_links.yml`。
+- 发布目录根额外复制 `README.md`、`DISCLAIMER.md`、`LICENSE` 与 `packaging/使用说明.txt`，整体压缩为 `ok-yrzx-v0.6.0-win64-portable.zip`。PyInstaller one-dir产物必须整目录分发。

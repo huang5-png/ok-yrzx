@@ -1,7 +1,9 @@
 # 更新日志
 
-## 未发布（main）
+## v0.6.0 — 独立便携版（2026-12-19）
 
+- **完整自包含 Windows x64 GUI 便携包**：`ok-yrzx-v0.6.0-win64-portable.zip` 内含 PyInstaller one-dir（Python 3.12、ok-script 3.0.28、PySide6、OpenCV、ONNX Runtime、onnxocr 模型、模板资源）。用户下载解压后直接双击 `ok-yrzx.exe`，不需要 Python/.venv/pip；首次运行自动请求管理员权限，配置/日志/截图位于解压目录。
+- 冻结构建保持源码开发模式不变：`config.py`/`start_gui.py` 增加 frozen 路径与自身 EXE 提权兼容；包内可见 `使用说明.txt` 与免责声明。
 - 一键日常顺序调整：进入游戏 → 邮件领取 → 修身/研武自动战斗 → 活动签到 → 日常任务领奖 → 赛季通行证领奖。战斗后领取日常/通行证，可纳入刚获得的资源与活跃度；签到继续保留。
 - 新增社区群 `ok-yrzx交流群`（1140866837），`community_links.yml` 与 README 二维码/邀请链接已配置，可随 ok-script.com 官网 Community 收录生效。
 - 新增 ffmpeg 演示录屏工具 `record-screen.cmd` / `tools/record_ffmpeg.ps1`：F10全局开始/停止、NVENC优先且可回退x264、30/60fps、定时录制、输出到忽略的`captures/`。
@@ -19,7 +21,7 @@
 - 日常领奖：今日活跃度 100 奖励领取及连续「恭喜获得…点击继续」弹窗自动关闭。
 - 赛季通行证：大厅赛季1→特辑→一键领取→关闭弹窗→返回主界面；已领取/无按钮时安全跳过。
 - 任务内 F11 暂停/继续、F12 仅停止当前任务（保留 ok-script GUI/运行时，不关闭应用）。
-- 启动器：仅提供 `ok-yrzx.exe`（GUI，带管理员清单）；不再附带一键日常 EXE，开发者仍可用 `run_daily.py` 无界面运行。
+- 启动器：v0.5.0仅提供 `ok-yrzx.exe`（GUI，带管理员清单）；不再附带一键日常 EXE，开发者仍可用 `run_daily.py` 无界面运行。
 
 ### 已知限制
 

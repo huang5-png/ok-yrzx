@@ -4,7 +4,13 @@ import sys
 import traceback
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    ROOT = Path(sys.executable).resolve().parent
+    # Portable build is not wrapped by a PyAppify/MirrorChyan launcher yet.
+    # Disable ok-script's built-in updater card instead of showing an error.
+    os.environ.setdefault("OK_DISABLE_PYAPPIFY", "1")
+else:
+    ROOT = Path(__file__).resolve().parent
 os.chdir(ROOT)
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -17,7 +23,11 @@ def main():
         # 游戏由 WeGame 以管理员权限启动；GUI 也需要管理员才能置前窗口 + 发送真实键鼠。
         import ctypes
         if not ctypes.windll.shell32.IsUserAnAdmin():
-            params = f'"{Path(__file__).resolve()}"'
+            if getattr(sys, "frozen", False):
+                import subprocess
+                params = subprocess.list2cmdline(sys.argv[1:])
+            else:
+                params = f'"{Path(__file__).resolve()}"'
             rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, str(ROOT), 0)
             if rc <= 32:
                 with open(log_path, "a", encoding="utf-8") as f:
