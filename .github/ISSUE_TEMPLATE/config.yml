@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💬 使用交流与提问（GitHub Discussions）
+    url: https://github.com/huang5-png/ok-yrzx/discussions
+    about: 安装求助、使用经验、成功案例或不确定是否是 Bug 的问题
+  - name: 📦 下载最新测试版
+    url: https://github.com/huang5-png/ok-yrzx/releases/latest
+    about: Release、启动器、源码部署包与校验和
+  - name: ⚠️ 免责声明与使用风险
+    url: https://github.com/huang5-png/ok-yrzx/blob/main/DISCLAIMER.md
+    about: 使用前请阅读：非官方项目、账号风险与隐私要求

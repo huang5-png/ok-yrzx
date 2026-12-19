@@ -1,0 +1,32 @@
+name: 💡 功能建议
+description: 提新功能、兼容性需求或界面/文档改进建议
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题
+      description: 说明当前场景、手动操作有多麻烦，以及为什么现有功能不满足
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的方案
+      description: 可写期望的软件设置项、默认值、允许/不允许的行为，最好附无隐私的界面说明
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 基于哪个版本
+      placeholder: "v0.5.0"
+  - type: checkboxes
+    id: boundary
+    attributes:
+      label: 功能边界确认
+      options:
+        - label: 我理解本项目是纯界面自动化的非官方学习项目，不要求读改内存、注入、绕过验证或纯后台承诺
+          required: false

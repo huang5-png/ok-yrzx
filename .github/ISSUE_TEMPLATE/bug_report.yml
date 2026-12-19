@@ -1,0 +1,73 @@
+name: 🐞 Bug 反馈
+description: 报告 ok-yrzx 运行失败、识别错误、误操作或文档问题
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **请勿上传账号密码、MCP token、未脱敏截图或完整私有配置。**  
+        日志与截图请先打码昵称/ID/聊天/货币等个人信息。提交前请阅读 [DISCLAIMER.md](../../DISCLAIMER.md)。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: GitHub Release 标签、提交号或 GUI 显示的版本
+      placeholder: "v0.5.0 / commit f869996"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: Windows 版本、分辨率/显示模式、管理员权限、WeGame/游戏版本、输入法或远程桌面等
+      placeholder: "Windows 11 26300 / 2560×1440 全屏 / 管理员 / WeGame"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 出问题的环节
+      options:
+        - 启动器 / 安装 / 依赖
+        - WGC / 截图 / OCR
+        - 大厅 / 日常领奖 / 活跃度
+        - 赛季通行证
+        - 修身之路
+        - 研武之路
+        - 编队 / 自动战斗 / 结算
+        - F9 / F11 / F12 热键
+        - 文档 / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从哪个画面开始、点了哪个任务、设置了哪些选项（如最大次数/奖励倍数策略）
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果与实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志 / 截图 / 报错
+      description: 可拖入图片；日志重点看 logs/ok-script.log、logs/daily_run.log、对应 run.log。请删除 token、账号标识等隐私。
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已移除或打码账号隐私、令牌与未脱敏截图
+          required: true
+        - label: 我理解第三方自动化可能导致账号处罚，反馈不代表作者承担相关风险
+          required: true
