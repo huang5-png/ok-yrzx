@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布（main）
+
+- 新增面向普通用户的 `docs/用户使用指南.md`：覆盖 v0.7.1 安装包选择、首次启动、抓帧/交互选择、GUI任务、修身研武配置、一键日常、全局热键、Mirror酱CDK、日志反馈与常见问题；README顶部加入醒目入口。
+
 ## v0.7.1 — 修复 Mirror酱应用内更新源（2026-12-19）
 
 - **修复 `8001 resource not found`**：`pyappify.yml` 的 MirrorChyan 更新源补齐 `os: "win"`。打包内 pyappify 1.0.29 只会发送配置中显式声明的平台字段；省略 os 时 CDK 校验请求缺少平台参数，现与 Mirror 已上传的 Windows ZIP 资源匹配。

@@ -11,6 +11,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/huang5-png/ok-yrzx" alt="License"></a>
 </p>
 
+> **第一次使用？请看 [ok-yrzx 用户使用指南](docs/用户使用指南.md)**：安装包选择、首次启动、GUI任务与设置、F9/F11/F12、Mirror酱 CDK、常见问题都在这里。README 后半主要是开发与实测记录。
+
 > [!WARNING]
 > **免责声明（请先阅读全文 [DISCLAIMER.md](DISCLAIMER.md)）**：本项目是非官方、独立的第三方学习/自动化研究项目，基于 [ok-script](https://github.com/ok-oldking/ok-script) 开发，与《异人之下》开发商、发行商、运营方无任何关联或授权，也不是 ok-script 官方产品。游戏自动化可能违反用户协议并导致账号处罚，作者不保证不封号、不检测或持续可用；是否使用由你自行判断并承担全部风险。请勿上传含账号信息的日志、截图、配置或令牌。
 
