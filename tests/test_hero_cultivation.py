@@ -2,13 +2,25 @@
 from __future__ import annotations
 
 import copy
+import tempfile
 import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import cv2
+import numpy as np
+
 from config import config as project_config
+from tasks.common import (
+    DESIGN_H,
+    DESIGN_W,
+    YirenTask,
+    scale_design_box,
+    scale_design_point,
+    uniform_scale,
+)
 from tasks.hero_cultivation import (
     ALL_TARGETS,
     AVATAR_FEATURES,
@@ -45,6 +57,65 @@ def bare_task(**cfg):
 
 
 class TestCultivationLogic(unittest.TestCase):
+    def test_16_9_resolution_declaration_matches_okww_style(self):
+        res = project_config["supported_resolution"]
+        self.assertEqual(res["ratio"], "16:9")
+        self.assertEqual(tuple(res["min_size"]), (1280, 720))
+        self.assertEqual(
+            [tuple(size) for size in res["resize_to"]],
+            [(2560, 1440), (1920, 1080), (1600, 900), (1280, 720)],
+        )
+
+    def test_design_coordinates_follow_anchor_scaling_at_16_9(self):
+        for w, h in (
+            (1280, 720), (1366, 768), (1600, 900),
+            (1920, 1080), (2560, 1440), (3840, 2160),
+        ):
+            with self.subTest(size=f"{w}x{h}"):
+                self.assertEqual(scale_design_point(0, 0, w, h), (0, 0))
+                self.assertEqual(scale_design_point(1280, 720, w, h), (w // 2, h // 2))
+                scale = uniform_scale(w, h)
+                self.assertAlmostEqual(scale, h / DESIGN_H, places=6)
+                # Right/bottom side controls are anchored to the right/bottom edge.
+                self.assertEqual(
+                    scale_design_point(2300, 1325, w, h),
+                    (w - round((DESIGN_W - 2300) * scale), h - round((DESIGN_H - 1325) * scale)),
+                )
+                bx, by, bw, bh = scale_design_box(300, 305, 155, 175, w, h)
+                self.assertEqual((bx, by), (round(300 * scale), round(305 * scale)))
+                self.assertEqual((bw, bh), (round(155 * scale), round(175 * scale)))
+        # 1366x768 is slightly wider than 16:9: right-anchored click shifts to the edge rule.
+        self.assertEqual(scale_design_point(2300, 1325, 1366, 768), (1227, 707))
+        self.assertEqual(scale_design_point(2000, 0, 1366, 768), (1067, 0))
+
+    def test_taps_and_scrolls_are_scaled_to_current_frame(self):
+        class FakeTask(YirenTask):
+            @property
+            def width(self):
+                return 1280
+
+            @property
+            def height(self):
+                return 720
+
+        fake = FakeTask.__new__(FakeTask)
+        fake.click = MagicMock()
+        fake.sleep = MagicMock()
+        fake.scroll = MagicMock()
+        YirenTask._tap(fake, 2300, 1325, wait=0.5)
+        fake.click.assert_called_once_with(1150, 662)
+        fake.sleep.assert_called_once_with(0.5)
+        YirenTask._scroll(fake, 1800, 1280, -20)
+        # 1280x720: x=900, y=640.
+        fake.scroll.assert_called_once_with(900, 640, -20)
+
+    def test_season_entry_filter_scales_with_frame_dimensions(self):
+        # At 1280x720 the decoy would pass the old fixed 2560x1440 thresholds.
+        decoy = SimpleNamespace(name="赛季1·风起", x=600, y=200, width=120, height=30)
+        entry = SimpleNamespace(name="赛季1·风起", x=75, y=152, width=60, height=15)
+        found = find_season_entry([decoy, entry], 1280, 720)
+        self.assertIs(found, entry)
+
     def test_catalog_has_all_24_dungeons(self):
         self.assertEqual(len(ALL_TARGETS), 24)
         self.assertEqual(len(CATEGORY_CARDS["基础材料"]), 4)
@@ -281,10 +352,14 @@ class TestCultivationRecognition(unittest.TestCase):
         cls.harness_cls = Harness
         cls.task = Harness.task
         cls.h = Harness()
+        cls._res_tempdir = tempfile.TemporaryDirectory(prefix="yrzx_res_")
 
     @classmethod
     def tearDownClass(cls):
-        cls.harness_cls.tearDownClass()
+        try:
+            cls.harness_cls.tearDownClass()
+        finally:
+            cls._res_tempdir.cleanup()
 
     def tearDown(self):
         self.task.reset_scene()
@@ -296,6 +371,113 @@ class TestCultivationRecognition(unittest.TestCase):
         self.task.reset_scene()
         self.h.set_image(str(path))
         return path
+
+    def _scaled_image(self, name, width, height):
+        """Down/up-sample a real fixture to another 16:9 resolution and load it."""
+        src = cv2.imdecode(
+            np.fromfile(str(TEMPLATES / name), dtype=np.uint8), cv2.IMREAD_COLOR
+        )
+        self.assertIsNotNone(src, f"unreadable fixture: {name}")
+        interpolation = cv2.INTER_AREA if width < src.shape[1] else cv2.INTER_CUBIC
+        resized = cv2.resize(src, (width, height), interpolation=interpolation)
+        path = Path(self._res_tempdir.name) / f"{Path(name).stem}_{width}x{height}.png"
+        ok, encoded = cv2.imencode(".png", resized)
+        self.assertTrue(ok)
+        encoded.tofile(str(path))
+        self.h.set_image(str(path))
+        self.task.reset_scene()
+        self.h.set_image(str(path))
+        return path
+
+    def test_16_9_resolutions_keep_ocr_and_template_recognition(self):
+        resolutions = (
+            (1280, 720), (1366, 768), (1600, 900),
+            (1920, 1080), (2560, 1440), (3840, 2160),
+        )
+        for w, h in resolutions:
+            with self.subTest(resolution=f"{w}x{h}"):
+                # Hub + season card OCR anchored to frame-relative positions.
+                self._scaled_image("season_hub_entry.png", w, h)
+                boxes = self.task._boxes()
+                self.assertEqual(self.task._scene(boxes), "hub", self.task._join(boxes)[:240])
+                self.assertIsNotNone(find_season_entry(boxes, w, h))
+
+                # Overview scene uses current-height fractions.
+                self._scaled_image("cultivation_overview.png", w, h)
+                boxes = self.task._boxes()
+                self.assertEqual(
+                    self.task._scene(boxes), "cultivation_overview", self.task._join(boxes)[:240]
+                )
+
+                # Detail cards + difficulty text locks.
+                self._scaled_image("difficulty_dropdown_locked.png", w, h)
+                boxes = self.task._boxes()
+                entries = self.task._difficulty_entries(boxes)
+                self.assertEqual([n for n, _b in entries], [1, 2, 3, 4])
+                locked = {n for n, b in entries if self.task._is_difficulty_locked(b, boxes)}
+                self.assertEqual(locked, {2, 3, 4})
+
+                # 研武详情页同款锁图标（更低对比度/不同行高）。
+                self._scaled_image("yanwu_detail_dropdown_locked.png", w, h)
+                boxes = self.task._boxes()
+                entries = self.task._difficulty_entries(boxes)
+                self.assertEqual([n for n, _b in entries], [1, 2, 3, 4])
+                locked = {n for n, b in entries if self.task._is_difficulty_locked(b, boxes)}
+                self.assertEqual(locked, {2, 3, 4})
+
+                # Five visible skill cards in a detail page.
+                self._scaled_image("cultivation_skill.png", w, h)
+                boxes = self.task._boxes()
+                cards = {
+                    norm_label(b.name) for b in self.task._cards_on_detail(boxes).values()
+                }
+                self.assertEqual(cards, {norm_label(x) for x in CATEGORY_CARDS["异人技能"]})
+
+                # Resampled avatar templates: all six portraits on the roster.
+                self._scaled_image("roster_empty.png", w, h)
+                avatars = self.task._detect_avatars(frame=self.task.frame)
+                self.assertEqual(set(avatars), set(CHARACTER_NAMES))
+
+                # Filled formation fast path + support-avatar template matching.
+                self._scaled_image("formation_filled.png", w, h)
+                boxes = self.task._boxes()
+                self.assertTrue(self.task._support_slots_filled())
+                support = self.task._detect_avatars(
+                    frame=self.task.frame, roi=self.task._formation_support_roi()
+                )
+                self.assertEqual(set(support), {"如花（双头蛇）", "张楚岚"})
+                self.assertTrue(
+                    self.task._formation_ready_matching(
+                        boxes, "冯宝宝", ["如花（双头蛇）", "张楚岚"]
+                    )
+                )
+
+                # Multiplier dialog crop is resolution-relative; numbers may fall
+                # back to estimate_multiplier_cost when OCR drops a tiny ticket field.
+                self._scaled_image("multiplier_dialog.png", w, h)
+                self.assertEqual(self.task._scene(), "multiplier_dialog")
+                info, text = self.task._read_multiplier_dialog()
+                self.assertEqual(info["multiplier"], 9, text)
+                self.assertIn(info["action_cost"], (None, 9), text)
+                self.assertIn(info["ticket_cost"], (None, 9), text)
+
+                # Settlement HUD + top resource OCR.
+                self._scaled_image("battle_success.png", w, h)
+                boxes = self.task._boxes()
+                self.assertEqual(self.task._scene(boxes), "battle_result")
+                stamina, tickets, raw = self.task._read_resources()
+                self.assertEqual((stamina, tickets), (19, 8), raw)
+
+    def test_blank_frame_has_no_avatar_or_support_matches(self):
+        path = Path(self._res_tempdir.name) / "blank_1280x720.png"
+        ok, encoded = cv2.imencode(".png", np.zeros((720, 1280, 3), dtype=np.uint8))
+        self.assertTrue(ok)
+        encoded.tofile(str(path))
+        self.h.set_image(str(path))
+        self.task.reset_scene()
+        self.h.set_image(str(path))
+        self.assertEqual(self.task._detect_avatars(frame=self.task.frame), {})
+        self.assertFalse(self.task._support_slots_filled())
 
     def test_daily_pve_button_is_selected_not_pvp(self):
         self._image("daily_tasks_pve.png")

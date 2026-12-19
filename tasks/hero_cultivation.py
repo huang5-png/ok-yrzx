@@ -1,8 +1,10 @@
 """修身之路：大厅『启程』进冒险副本，自动选副本、难度与倍数并完成战斗。
 
-设计分辨率 2560x1440。识别以 ok-script OCR 为主，角色头像和目标难度
-的锁图标使用 ``ok_templates`` 标注后由 ``generate_templates`` 导出的命名模板。
-键鼠输入全部是真实键鼠事件，不读内存、不改游戏文件。
+设计分辨率 2560x1440（16:9）。识别以 ok-script OCR 为主，角色头像和目标难度
+的锁图标使用 ``ok_templates`` 标注后由 ``generate_templates`` 导出的命名模板；
+模板随当前帧分辨率由 ok-script FeatureSet 自动重采样，与 ok-ww 相同的多分辨率
+适配路径（1280x720 起的所有 16:9 分辨率）。键鼠输入全部是真实键鼠事件，
+不读内存、不改游戏文件。
 """
 from __future__ import annotations
 
@@ -416,14 +418,15 @@ class HeroCultivationTask(YirenTask):
             descs.append(b)
         buttons = [
             b for b in boxes
-            if "立即前往" in (getattr(b, "name", "") or "") and b.x > 1600
+            if "立即前往" in (getattr(b, "name", "") or "") and b.x > self._dx(1600)
         ]
+        scale = self._scale()
         pairs = []
         for b in buttons:
             cy = b.y + b.height / 2
             for d in descs:
                 dy = d.y + d.height / 2
-                if abs(cy - dy) <= max(28, 0.55 * max(b.height, d.height)):
+                if abs(cy - dy) <= max(28 * scale, 0.55 * max(b.height, d.height)):
                     pairs.append((d.y, b))
         if not pairs:
             return None
@@ -679,7 +682,7 @@ class HeroCultivationTask(YirenTask):
         """
         wanted = _norm(target)
         self._focus_game()
-        self.scroll(1800, 1280, -20)
+        self._scroll(1800, 1280, -20)
         self.sleep(0.8)
         found = None
         found_boxes = None
@@ -695,7 +698,7 @@ class HeroCultivationTask(YirenTask):
                 break
             if attempt < 6:
                 self._focus_game()
-                self.scroll(1800, 1280, 5)
+                self._scroll(1800, 1280, 5)
                 self.sleep(0.8)
         if found is None:
             raise RuntimeError(
@@ -843,8 +846,10 @@ class HeroCultivationTask(YirenTask):
         if any(k in name for k in ("已解锁", "已开放", "可用")):
             return False
         if boxes:
+            scale = self._scale()
+            w, _h = self._frame_size()
             cy = box.y + getattr(box, "height", 0) / 2
-            tolerance = max(24.0, getattr(box, "height", 0) * 0.9)
+            tolerance = max(24.0 * scale, getattr(box, "height", 0) * 0.9)
             for other in boxes:
                 if other is box:
                     continue
@@ -852,18 +857,18 @@ class HeroCultivationTask(YirenTask):
                 if not any(k in other_name for k in ("未解锁", "未开放", "锁定", "尚未解锁", "不可挑战")):
                     continue
                 ocy = other.y + getattr(other, "height", 0) / 2
-                if abs(ocy - cy) <= tolerance and abs(getattr(other, "x", 0) - box.x) <= DESIGN_W * 0.12:
+                if abs(ocy - cy) <= tolerance and abs(getattr(other, "x", 0) - box.x) <= w * 0.12:
                     return True
-        w = getattr(self, "width", None) or DESIGN_W
-        sx = w / DESIGN_W
+        scale = self._scale()
         roi = Box(
-            max(0, int(box.x - 18 * sx)),
-            max(0, int(box.y - 12)),
-            int(92 * sx),
-            max(int(box.height + 24), int(48 * (getattr(self, "height", None) or DESIGN_H) / DESIGN_H)),
+            max(0, int(round(box.x - 18 * scale))),
+            max(0, int(round(box.y - 12 * scale))),
+            int(round(92 * scale)),
+            max(int(round(box.height + 24 * scale)), int(round(48 * scale))),
             name="difficulty_lock_roi",
         )
-        return self.find_one("difficulty_lock", threshold=0.90, box=roi) is not None
+        # 高分辨率缩到 720p 后锁图标仅约 12px；实测各分辨率最低置信度约 0.92。
+        return self.find_one("difficulty_lock", threshold=0.88, box=roi) is not None
 
     def _difficulty_scan(self, boxes=None):
         boxes = self._boxes() if boxes is None else boxes

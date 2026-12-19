@@ -43,6 +43,14 @@ config = {
     },
     "start_timeout": 120,
     "window_size": {"width": 1200, "height": 800, "min_width": 1200, "min_height": 800},
+    # 与 ok-ww 相同的 16:9 多分辨率适配：支持 1280x720 起的任意 16:9 分辨率
+    # （720p/900p/1080p/1440p/4K 等）；窗口比例或最小尺寸不满足时由 ok-script
+    # 按 resize_to 顺序自动调整到当前屏幕放得下的最大档位。
+    "supported_resolution": {
+        "ratio": "16:9",
+        "min_size": (1280, 720),
+        "resize_to": [(2560, 1440), (1920, 1080), (1600, 900), (1280, 720)],
+    },
     # 模板匹配（命名为 feature 的模板由 ok_templates + COCO 标注导出到 assets/templates）
     "template_matching": {
         "template_folder": str(RESOURCE_ROOT / "assets" / "templates"),

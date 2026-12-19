@@ -26,11 +26,11 @@ def find_season_claim_button(boxes, width=DESIGN_W, height=DESIGN_H):
     return found
 
 
-def find_season_entry(boxes):
+def find_season_entry(boxes, width=DESIGN_W, height=DESIGN_H):
     """Locate 赛季1·风起 among the left-column hub cards."""
     for box in boxes:
         name = _compact(box)
-        if "赛季1" in name and "风起" in name and box.x < DESIGN_W * 0.25 and box.y < DESIGN_H * 0.40:
+        if "赛季1" in name and "风起" in name and box.x < width * 0.25 and box.y < height * 0.40:
             return box
     return None
 
@@ -57,13 +57,14 @@ class SeasonPassTask(YirenTask):
         try:
             self.ensure_hub()
             boxes = self._boxes()
-            entry = find_season_entry(boxes)
+            w = getattr(self, "width", None) or DESIGN_W
+            h = getattr(self, "height", None) or DESIGN_H
+            entry = find_season_entry(boxes, w, h)
             if entry is None:
                 raise RuntimeError(f"大厅未识别到『赛季1·风起』卡片；OCR: {self._join(boxes)[:220]}")
             self.log_info("赛季通行证: 点击大厅左侧『赛季1·风起』")
             self._tap_box(entry, wait=2.2)
             boxes = self._wait_scene("season_overview", timeout=10, desc="赛季主界面")
-            h = getattr(self, "height", None) or DESIGN_H
             tabs = [b for b in self._find(boxes, ("特辑",), exact=True) if b.y > h * 0.65]
             if not tabs:
                 raise RuntimeError(f"赛季界面未识别到底部『特辑』页签；OCR: {self._join(boxes)[:240]}")

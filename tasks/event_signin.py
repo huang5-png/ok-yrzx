@@ -20,13 +20,13 @@ class EventSigninTask(YirenTask):
     def run(self):
         self.ensure_hub()
         boxes = self._boxes()
-        events = [b for b in self._find(boxes, ("活动",), exact=True) if b.x > 2000]
+        events = [b for b in self._find(boxes, ("活动",), exact=True) if b.x > self._dx(2000)]
         if not events:
             raise RuntimeError("未找到右上角『活动』入口")
         self._tap_box(events[0], wait=2.0)
         boxes = self._wait_scene("activity", timeout=10, desc="活动页")
 
-        tabs = [b for b in self._find(boxes, ("上新签到",)) if b.x < 400]
+        tabs = [b for b in self._find(boxes, ("上新签到",)) if b.x < self._dx(400)]
         if not tabs:
             raise RuntimeError("未找到活动页左侧『上新签到』入口")
         self._tap_box(tabs[0], wait=2.0)

@@ -18,7 +18,7 @@ class ClaimMailTask(YirenTask):
     def run(self):
         self.ensure_hub()
         boxes = self._boxes()
-        funcs = [b for b in self._find(boxes, ("功能",), exact=True) if b.x > 2000]
+        funcs = [b for b in self._find(boxes, ("功能",), exact=True) if b.x > self._dx(2000)]
         if not funcs:
             raise RuntimeError("未找到右上角『功能』入口")
         self._tap_box(funcs[0], wait=1.6)

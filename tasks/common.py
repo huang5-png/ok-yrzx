@@ -1,15 +1,55 @@
 """异人之下自动化任务公共基类：OCR 画面识别、场景判断、安全返回主界面。
 
-坐标约定：设计分辨率为 2560x1440（全屏）；固定坐标点击经 _tap() 自动按当前帧缩放。
+坐标约定：设计分辨率为 2560x1440（16:9）。固定坐标点击经 _tap() 自动按当前帧
+缩放；缩放规则复用 ok-script FeatureSet 的锚点算法（右/下侧控件向右/下边缘锚定），
+与 ok-ww 一样由框架按 16:9 多分辨率自动适配模板与相对坐标。
 文字入口一律通过 OCR 框定位，避免写死文字坐标。
 """
 import time
+from ok.feature.Box import Box
+from ok.feature.FeatureSet import adjust_coordinates
 from ok.task.task import BaseTask
 
 DESIGN_W, DESIGN_H = 2560, 1440
 
 HUB_MARKERS = ("启程", "日常任务", "仓库", "冒险等级")
 YANWU_CARDS = tuple(f"{e}行研武" for e in ("金", "木", "水", "火", "土"))
+
+
+def frame_size(width=None, height=None):
+    """Return the usable capture size, falling back to the design resolution."""
+    return int(width or DESIGN_W), int(height or DESIGN_H)
+
+
+def scale_design_point(x, y, width=None, height=None):
+    """Map a 2560x1440 design coordinate to the current frame.
+
+    Uses ok-script's ``adjust_coordinates`` anchor rule: elements right of the
+    midpoint stay anchored to the right edge and elements below the midpoint
+    stay anchored to the bottom edge. For exact 16:9 sizes this is identical to
+    proportional scaling; for near-16:9 sizes (e.g. 1366x768) controls do not
+    drift away from the screen edge.
+    """
+    w, h = frame_size(width, height)
+    px, py, _bw, _bh, _scale = adjust_coordinates(
+        float(x), float(y), 0, 0, w, h, DESIGN_W, DESIGN_H
+    )
+    return int(round(px)), int(round(py))
+
+
+def scale_design_box(x, y, bw, bh, width=None, height=None):
+    """Map a 2560x1440 design rectangle (x, y, width, height) to the frame."""
+    w, h = frame_size(width, height)
+    px, py, pw, ph, _scale = adjust_coordinates(
+        float(x), float(y), float(bw), float(bh), w, h, DESIGN_W, DESIGN_H
+    )
+    return int(round(px)), int(round(py)), int(round(pw)), int(round(ph))
+
+
+def uniform_scale(width=None, height=None):
+    """Uniform scale factor used by ok-script for boxes and template crops."""
+    w, h = frame_size(width, height)
+    return min(w / DESIGN_W, h / DESIGN_H)
 
 
 class YirenTask(BaseTask):
@@ -30,16 +70,38 @@ class YirenTask(BaseTask):
     def _center(box):
         return int(box.x + box.width / 2), int(box.y + box.height / 2)
 
+    def _frame_size(self):
+        return frame_size(getattr(self, "width", None), getattr(self, "height", None))
+
+    def _scale(self):
+        return uniform_scale(*self._frame_size())
+
     def _px(self, x, y):
-        w = getattr(self, "width", None) or DESIGN_W
-        h = getattr(self, "height", None) or DESIGN_H
-        return int(round(x * w / DESIGN_W)), int(round(y * h / DESIGN_H))
+        return scale_design_point(x, y, *self._frame_size())
+
+    def _dx(self, x):
+        """Scale a design-space x coordinate for comparisons with OCR boxes."""
+        return scale_design_point(x, 0, *self._frame_size())[0]
+
+    def _dy(self, y):
+        """Scale a design-space y coordinate for comparisons with OCR boxes."""
+        return scale_design_point(0, y, *self._frame_size())[1]
+
+    def _pbox(self, x, y, bw, bh, name=None):
+        """Design-space rectangle -> current-frame Box."""
+        px, py, pw, ph = scale_design_box(x, y, bw, bh, *self._frame_size())
+        return Box(px, py, pw, ph, name=name)
 
     def _tap(self, x, y, wait=0.8):
         px, py = self._px(x, y)
         self.click(px, py)
         if wait:
             self.sleep(wait)
+
+    def _scroll(self, x, y, count):
+        """Scroll at a design-space point (e.g. carousels / lists)."""
+        px, py = self._px(x, y)
+        self.scroll(px, py, count)
 
     def _tap_box(self, box, wait=0.8):
         cx, cy = self._center(box)
@@ -196,6 +258,9 @@ class YirenTask(BaseTask):
         """
         clicks = 0
         last_pos = None
+        scale = self._scale()
+        tol_x = max(2, int(round(30 * scale)))
+        tol_y = max(2, int(round(20 * scale)))
         for _ in range(max_clicks):
             boxes = self._boxes()
             cands = self._find(boxes, ("领取",), exclude=("已领取",))
@@ -205,7 +270,7 @@ class YirenTask(BaseTask):
                 break
             b = cands[0]
             pos = self._center(b)
-            if last_pos and abs(pos[0] - last_pos[0]) < 30 and abs(pos[1] - last_pos[1]) < 20:
+            if last_pos and abs(pos[0] - last_pos[0]) <= tol_x and abs(pos[1] - last_pos[1]) <= tol_y:
                 self.log_info(f"{label}: 同一入口点击后未改变({b.name} @{pos})，停止扫描")
                 break
             self.log_info(f"{label}: 点击 {b.name!r} @{pos}")
