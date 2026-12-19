@@ -2,9 +2,22 @@
 
 用 ok-script 3.0.28 写的《异人之下》PC 端日常脚本（2560×1440 全屏）。纯视觉 OCR + 真实键鼠输入，不读内存、不改游戏文件。
 
-> 个人学习/自用：原有“入口 + 领取类”日常（进入游戏、邮件、活动签到、日常领奖）之上，新增**修身之路 / 研武之路自动战斗**和**赛季通行证领奖**：成长面板自动进入对应道路，支持修身 4 大类 19 个副本 + 研武五行 5 个副本共 24 项的识别与选择、最高未锁难度、最高可用奖励倍数、快捷编队（角色头像模板 + 名字设置）和局内自动连击。日常领奖在活跃度满100时自动点「领取」；通行证从赛季1进入特辑，有一键领取就领；两者都逐张点掉「恭喜获得…点击继续」奖励弹窗。
+[![Latest Release](https://img.shields.io/github/v/release/huang5-png/ok-yrzx?include_prereleases&label=release)](https://github.com/huang5-png/ok-yrzx/releases) [![License](https://img.shields.io/github/license/huang5-png/ok-yrzx)](LICENSE)
+
+> [!WARNING]
+> **免责声明（请先阅读全文 [DISCLAIMER.md](DISCLAIMER.md)）**：本项目是非官方、独立的第三方学习/自动化研究项目，基于 [ok-script](https://github.com/ok-oldking/ok-script) 开发，与《异人之下》开发商、发行商、运营方无任何关联或授权，也不是 ok-script 官方产品。游戏自动化可能违反用户协议并导致账号处罚，作者不保证不封号、不检测或持续可用；是否使用由你自行判断并承担全部风险。请勿上传含账号信息的日志、截图、配置或令牌。
+
+> 项目介绍：这是一个面向 Windows / 2560×1440 全屏的社区测试项目，希望被更多真实用户试用并反馈 Bug。功能包括**日常领奖、赛季通行证领奖、修身之路 / 研武之路自动战斗**：修身 4 大类 19 个副本 + 研武五行 5 个副本共 24 项识别，自动取最高未锁难度、可选最高可用/仅x1倍数策略、快捷编队、自动连击与再次挑战。日常活跃度满100自动领取，通行证特辑一键领取，并逐张关闭奖励弹窗。
+
+> 框架署名：本项目使用 [ok-script](https://github.com/ok-oldking/ok-script)（官网 [ok-script.com](https://ok-script.com/)）。感谢框架作者 ok-oldking 与社区；本项目当前仅为独立社区项目，收录申请不代表官方认可或背书。
 
 > 图标：`icons/icon.png` / `icon.ico` 使用《一人之下》冯宝宝 Q 版奔跑表情包（素材来自网络公开图片，版权归原作者/腾讯所有，仅个人非商业使用，不在 MIT 许可范围内；如需商用请自行替换）。
+
+## 下载与首次发布
+
+- 最新版见 [GitHub Releases](https://github.com/huang5-png/ok-yrzx/releases)；首个公开测试版 `v0.5.0` 提供两个启动器和完整源码部署包。Release 页面与 [CHANGELOG.md](CHANGELOG.md) 会列明功能和已知限制。
+- `ok-yrzx.exe` / `ok-yrzx-daily.exe` 是轻量启动器，**不是自带 Python 的独立安装程序**：请下载完整 ZIP 或克隆源码，按下面步骤在解压目录建立 `.venv` 并安装 `requirements.txt`，再双击启动器。
+- 反馈 Bug 请到 [Issues](https://github.com/huang5-png/ok-yrzx/issues)，附版本、脱敏日志、复现步骤，不要公开账号隐私或 MCP token。
 
 ## 从 GitHub 安装（给想跑/想改的人）
 

@@ -4,6 +4,14 @@ using System.IO;
 using System.Reflection;
 using System.Windows.Forms;
 
+[assembly: AssemblyTitle("ok-yrzx launcher")]
+[assembly: AssemblyDescription("Thin launcher for ok-yrzx (unofficial ok-script project)")]
+[assembly: AssemblyCompany("ok-yrzx contributors")]
+[assembly: AssemblyProduct("ok-yrzx")]
+[assembly: AssemblyVersion("0.5.0.0")]
+[assembly: AssemblyFileVersion("0.5.0.0")]
+[assembly: AssemblyInformationalVersion("0.5.0")]
+
 internal static class Program
 {
     [STAThread]
