@@ -8,9 +8,9 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Thin launcher for ok-yrzx (unofficial ok-script project)")]
 [assembly: AssemblyCompany("ok-yrzx contributors")]
 [assembly: AssemblyProduct("ok-yrzx")]
-[assembly: AssemblyVersion("0.7.0.0")]
-[assembly: AssemblyFileVersion("0.7.0.0")]
-[assembly: AssemblyInformationalVersion("0.7.0")]
+[assembly: AssemblyVersion("0.7.1.0")]
+[assembly: AssemblyFileVersion("0.7.1.0")]
+[assembly: AssemblyInformationalVersion("0.7.1")]
 
 internal static class Program
 {

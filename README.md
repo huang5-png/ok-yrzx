@@ -22,9 +22,12 @@
 
 ## 下载与首次发布
 
-- 最新版见 [GitHub Releases](https://github.com/huang5-png/ok-yrzx/releases)。**推荐普通用户下载 `v0.6.0` 的 `ok-yrzx-v0.6.0-win64-portable.zip` 独立便携包**：下载后解压整个目录，双击里面的 `ok-yrzx.exe` 即可使用，**不需要安装 Python、创建 `.venv` 或 pip install**。包内自带 Python 运行时、ok-script、PySide6、OpenCV、ONNX Runtime 与 OCR 模型。
-- 独立便携包解压后可见 `ok-yrzx.exe`、`_internal/`、`使用说明.txt`、`README.md`、`DISCLAIMER.md`；必须保留 `_internal` 与 EXE 同级，不要只复制 EXE。建议解压到普通用户可写目录；首次运行会请求管理员 UAC，并在同级生成 configs/logs/screenshots/cache。
-- 仓库根目录跟踪的 `ok-yrzx.exe`（薄启动器）和源码 ZIP 主要给想运行源码/开发的用户；它们需要 `.venv` 和 `requirements.txt`。公开 Release 仍只提供 GUI 版本，不提供一键日常 EXE。
+- 最新版见 [GitHub Releases](https://github.com/huang5-png/ok-yrzx/releases)。**推荐下载 `v0.7.1` 官方 PyAppify 安装版**（内置 Python 3.12、ok-script 3.0.29、PySide6、OpenCV、ONNX Runtime、OCR模型，无需自己装 Python 或 `.venv`）：
+  - **推荐安装包**：`ok-yrzx-win32-Standard-setup-0.7.1-http-update.exe`，使用 Mirror酱/GitHub 完整更新包，无需 Git 和 pip，支持应用内更新源。
+  - **离线安装包**：`ok-yrzx-win32-Standard-setup-0.7.1.exe`。
+  - **便携/完整更新包**：`ok-yrzx-win32-Standard-full-v0.7.1.zip`；解压整个目录后运行 `ok-yrzx.cmd` 或 `ok-yrzx.exe`。`ok-yrzx-win32-Standard-update.json` 是更新清单，不是程序。
+- **应用内填 Mirror酱 CDK**：打开 GUI 左侧「关于」页 → 更新源（MirrorChyan）卡片，粘贴 CDK 并保存/校验。默认 Mirror酱优先，GitHub回退；不填 CDK 仍能检查版本并使用 GitHub 下载。CDK 只保存在本机配置，不要截图或发到群/Issue。
+- 仓库根目录的 `ok-yrzx.exe`（薄启动器）和源码 ZIP 给想运行源码/开发者，需要 `.venv` 和 `requirements.txt`。公开 Release 只提供 GUI 版本，不提供一键日常 EXE；历史 v0.6.0 PyInstaller 便携包没有应用内 CDK，不推荐新用户使用。
 - 反馈 Bug 请到 [Issues](https://github.com/huang5-png/ok-yrzx/issues)，附版本、脱敏日志、复现步骤，不要公开账号隐私或 MCP token。
 - 社区反馈 QQ 群：**ok-yrzx交流群 · 1140866837**，[点击链接直接加群](https://qm.qq.com/q/9zqdEERReM)。加入后请先看 [DISCLAIMER.md](DISCLAIMER.md)，群内禁止账号交易、代练广告和泄露隐私。
 
@@ -256,4 +259,5 @@ F:\ok-yrzx\
 ### Mirror酱分发与 PyAppify 配置
 
 - `config.py` 已配置官方资源 RID `mirrorchyan_rid: "ok-yrzx"`；`.github/workflows/mirrorchyan_release.yml` / `mirrorchyan_release_note.yml` 在 GitHub Release 发布/编辑时同步稳定版或预发布版到 MirrorChyan，上传密钥只保存在仓库 Actions Secret `MirrorChyanUploadToken`。
-- `pyappify.yml` 为官方 PyAppify 打包/更新器配置：`Standard` profile、`main_script: start_gui.py`、管理员UAC、Python 3.12、`requirements.txt`、MirrorChyan RID `ok-yrzx` 优先 + GitHub 更新源回退。当前仓库的 v0.6.0 便携包是 PyInstaller 构建，用户可在 [Mirror酱项目页](https://mirrorchyan.com/zh/projects?rid=ok-yrzx) 获取；PyAppify 安装器/应用内 CD-KEY 更新需要在后续 Release 中使用该配置构建对应包型。
+- `pyappify.yml` 为官方 PyAppify 打包/更新器配置：`Standard` profile、`main_script: start_gui.py`、管理员UAC、Python 3.12、`requirements.txt`；MirrorChyan 源使用 RID `ok-yrzx` 并显式设置 `os: "win"`（否则 pyappify 1.0.29 不发平台参数会报8001），GitHub为回退源。
+- `.github/workflows/pyappify_build.yml` 在 `v*` tag 或手动指定已有 tag 时，用 `ok-oldking/pyappify-action@v2.0.1` 生成标准安装/便携包并发布；每个版本的 Release 说明来自 `release_notes/vX.Y.Z.md`，只含当前版本内容。v0.7.1 起官方构建产物真正包含应用内 Mirror 更新源；v0.6.0 仅保留为历史 PyInstaller 便携包。

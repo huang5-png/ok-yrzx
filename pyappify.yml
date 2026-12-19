@@ -24,5 +24,9 @@ profiles:
       sources:
         - type: mirrorchyan
           rid: "ok-yrzx"
+          # MirrorChyan ZIP resource was uploaded with os=win and empty arch.
+          # PyAppify only sends keys present here; omitting os makes the API
+          # answer 8001 resource not found even though rid is valid.
+          os: "win"
         - type: github
           repo: "huang5-png/ok-yrzx"

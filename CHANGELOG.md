@@ -1,5 +1,10 @@
 # 更新日志
 
+## v0.7.1 — 修复 Mirror酱应用内更新源（2026-12-19）
+
+- **修复 `8001 resource not found`**：`pyappify.yml` 的 MirrorChyan 更新源补齐 `os: "win"`。打包内 pyappify 1.0.29 只会发送配置中显式声明的平台字段；省略 os 时 CDK 校验请求缺少平台参数，现与 Mirror 已上传的 Windows ZIP 资源匹配。
+- v0.7.0 的网页下载仍可用，但应用内 Mirror 源查询存在该缺陷，推荐升级 v0.7.1；本版本重新由官方 PyAppify Action 构建全部安装/便携包。
+
 ## v0.7.0 — PyAppify 安装版与 Mirror酱应用内更新（2026-12-19）
 
 - **升级 ok-script 3.0.28 → 3.0.29**：包含避免更新/捕获丢失时重复启动 Windows 游戏、校验 WebRTC/CDP 视口、UI日志订阅失败不影响文件日志等上游修复；31项回归全部通过。
