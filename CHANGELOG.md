@@ -4,6 +4,7 @@
 
 - 一键日常顺序调整：进入游戏 → 邮件领取 → 修身/研武自动战斗 → 活动签到 → 日常任务领奖 → 赛季通行证领奖。战斗后领取日常/通行证，可纳入刚获得的资源与活跃度；签到继续保留。
 - 新增社区群 `ok-yrzx交流群`（1140866837），`community_links.yml` 与 README 二维码/邀请链接已配置，可随 ok-script.com 官网 Community 收录生效。
+- 新增 ffmpeg 演示录屏工具 `record-screen.cmd` / `tools/record_ffmpeg.ps1`：F10全局开始/停止、NVENC优先且可回退x264、30/60fps、定时录制、输出到忽略的`captures/`。
 
 ## v0.5.0 — 首个公开测试版（2026-12-19）
 

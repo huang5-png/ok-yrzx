@@ -214,3 +214,19 @@ F:\ok-yrzx\
 3. 注册到 `config.onetime_tasks` 后重启运行时；临时验证用 `tools\harness_*.py`（`class Task(原任务): pass`）配合 MCP `run_task`，改完 `py_compile`。
 4. 修改 `tasks\common.py` 等被导入的 helper 后必须重启 ok-script 进程才会生效（run_task 只重新编译被提交的任务文件）。
 5. 开发 MCP 运行时需管理员（`Start-Process ... -Verb RunAs`）；运行 `run_daily.py` 同样要管理员。同一项目同时只能有一个 ok-script 运行时（MCP 与 GUI/CLI 不要同时开），MCP 偶发卡住时结束对应 python PID 后重开即可。
+
+## 录制演示素材（ffmpeg，自带脚本）
+
+如果 NVIDIA 录制在进入战斗加载时自动中断，可用项目自带 ffmpeg 录屏器 `record-screen.cmd` / `tools/record_ffmpeg.ps1`：
+
+1. 先关闭聊天/浏览器等隐私窗口，双击项目根目录 **`record-screen.cmd`**（默认建 `captures/`，已在 `.gitignore` 中不入库）。
+2. 控制台出现等待提示后切回游戏；等看到你要录的菜单或**战斗 HUD/波次**，按 **F10** 开始录制；再按 **F10** 正常停止并封装 MP4，不需要切回控制台。
+3. 默认 2560×1440、30fps、桌面全屏 `gdigrab`，优先 RTX NVENC（`h264_nvenc`）硬件编码，自动回退 libx264；**只录画面不含声音，不录鼠标指针**。录制结束会打印文件路径/时长/大小，并保存编码器诊断 `.log`。
+4. 命令行示例：
+   ```powershell
+   # 等F10开始/停止
+   pwsh -NoProfile -ExecutionPolicy Bypass -File tools\record_ffmpeg.ps1
+   # 立即录20秒后自动停止；可指定 Fps 24/30/60、Encoder auto/nvenc/x264、输出目录
+   pwsh -NoProfile -ExecutionPolicy Bypass -File tools\record_ffmpeg.ps1 -AutoStart -Seconds 20 -Fps 60 -Encoder nvenc
+   ```
+5. 实测本项目 RTX 4060 Laptop：3秒定时测试 Auto/NVENC，输出 H.264 2560×1440@30、98帧/3.27秒可正常 ffprobe；不依赖 NVIDIA 的菜单录像/显示切换捕获。演示片仍建议分段：先在HUD出现后开录战斗到胜利，再用已有菜单片段一起剪辑；不要在未打码情况下公开整段桌面录像。
