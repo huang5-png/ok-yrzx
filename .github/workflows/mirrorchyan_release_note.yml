@@ -1,0 +1,40 @@
+name: mirrorchyan_release_note
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: GitHub Release tag (e.g. v0.5.0)
+        required: true
+        type: string
+  release:
+    types: [published, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  mirrorchyan:
+    if: ${{ github.repository_owner == 'huang5-png' }}
+    runs-on: ubuntu-latest
+    steps:
+      # GitHub prereleases can have plain version tags such as v0.5.0.
+      - name: Check manually selected release
+        if: github.event_name == 'workflow_dispatch'
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          prerelease=$(gh release view "$TAG" --repo huang5-png/ok-yrzx --json isPrerelease --jq .isPrerelease)
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+      - uses: MirrorChyan/release-note-action@v1
+        with:
+          version_name: ${{ inputs.tag || github.event.release.tag_name }}
+          channel: ${{ (github.event.release.prerelease || steps.release.outputs.prerelease == 'true') && 'beta' || 'stable' }}
+          mirrorchyan_rid: ok-yrzx
+          owner: huang5-png
+          repo: ok-yrzx
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          upload_token: ${{ secrets.MirrorChyanUploadToken }}
