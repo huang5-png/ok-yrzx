@@ -1,0 +1,365 @@
+"""Offline recognition/config tests for the 修身之路 automation."""
+from __future__ import annotations
+
+import copy
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+from config import config as project_config
+from tasks.hero_cultivation import (
+    ALL_TARGETS,
+    AVATAR_FEATURES,
+    CATEGORY_CARDS,
+    CHARACTER_NAMES,
+    HeroCultivationStopped,
+    HeroCultivationTask,
+    _norm as norm_label,
+    category_for_target,
+    parse_multiplier_ocr,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATES = ROOT / "ok_templates"
+HAS_PRIVATE_FIXTURES = (TEMPLATES / "roster_empty.png").exists()
+
+
+def bare_task(**cfg):
+    """Production methods only; config/logging supplied without a live executor."""
+    task = HeroCultivationTask.__new__(HeroCultivationTask)
+    task.config = cfg
+    task.log_info = MagicMock()
+    task.log_warning = MagicMock()
+    return task
+
+
+class TestCultivationLogic(unittest.TestCase):
+    def test_catalog_has_all_19_dungeons(self):
+        self.assertEqual(len(ALL_TARGETS), 19)
+        self.assertEqual(len(CATEGORY_CARDS["基础材料"]), 4)
+        for name in ("异人突破", "法器突破", "异人技能"):
+            self.assertEqual(len(CATEGORY_CARDS[name]), 5)
+        self.assertEqual(len(set(ALL_TARGETS)), 19)
+        self.assertEqual(category_for_target("铜币"), "基础材料")
+        self.assertEqual(category_for_target("异人技能·火"), "异人技能")
+
+    def test_team_config_supports_aliases_duplicates_and_slot_limit(self):
+        task = bare_task(主战角色="张楚岚（绛宫雷）", 援助角色=["如花", "张楚岚（绛宫雷）", "如花（双头蛇）", "夏禾", "诸葛青"])
+        main, assists = task._team_settings()
+        self.assertEqual(main, "张楚岚（绛宫雷）")
+        self.assertEqual(assists, ["如花（双头蛇）", "夏禾"])
+        task.log_warning.assert_called_once()
+        # Full-width and ASCII parentheses should resolve to the same character.
+        task2 = bare_task(主战角色="如花(双头蛇)", 援助角色=["张楚岚"])
+        self.assertEqual(task2._team_settings(), ("如花（双头蛇）", ["张楚岚"]))
+        self.assertEqual(set(CHARACTER_NAMES), set(AVATAR_FEATURES))
+
+    def test_invalid_team_config_is_rejected_before_actions(self):
+        with self.assertRaisesRegex(RuntimeError, "主战角色不受支持"):
+            bare_task(主战角色="不存在")._team_settings()
+        with self.assertRaisesRegex(RuntimeError, "援助角色不受支持"):
+            bare_task(主战角色="冯宝宝", 援助角色=["不存在"])._team_settings()
+
+    def test_target_config_keeps_priority_deduplicates_and_rejects_unknown(self):
+        task = bare_task(挑战目标=["异人技能·火", "异人经验", "异人技能·火", "铜币"])
+        self.assertEqual(task._target_settings(), ["异人技能·火", "异人经验", "铜币"])
+        with self.assertRaisesRegex(RuntimeError, "未选择任何挑战目标"):
+            bare_task(挑战目标=[])._target_settings()
+        with self.assertRaisesRegex(RuntimeError, "未知的挑战目标"):
+            bare_task(挑战目标=["不存在"])._target_settings()
+
+    def test_max_runs_zero_means_until_stamina_empty_and_limits_are_clamped(self):
+        self.assertEqual(bare_task()._max_runs(), 0)
+        self.assertEqual(bare_task(最大挑战次数=3)._max_runs(), 3)
+        self.assertEqual(bare_task(最大挑战次数=999)._max_runs(), 200)
+        self.assertEqual(bare_task(最大挑战次数="bad")._max_runs(), 0)
+
+    def test_again_challenge_affordability_uses_stamina_and_permits(self):
+        can_afford = HeroCultivationTask._can_afford
+        x8 = {"multiplier": 8, "action_cost": 8, "ticket_cost": 8}
+        x1 = {"multiplier": 1, "action_cost": 1, "ticket_cost": 0}
+        # x1 needs no permit: with zero permits keep repeating while stamina lasts.
+        self.assertTrue(can_afford(x1, 1, 0))
+        self.assertTrue(can_afford(x1, 10, None))
+        self.assertFalse(can_afford(x1, 0, 0))
+        # High multiplier needs both currencies; otherwise exit and recalculate.
+        self.assertTrue(can_afford(x8, 8, 8))
+        self.assertFalse(can_afford(x8, 12, 0))
+        self.assertFalse(can_afford(x8, 7, 8))
+        self.assertFalse(can_afford(x8, 20, None))
+
+    def test_multiplier_dialog_ocr_parsing(self):
+        text = (
+            "请选择本场奖励倍数 奖励倍数 8 5 预计获得 B 800 8 24 "
+            "行动力消耗 8 行动特许消耗 国 8 取消 确认"
+        )
+        self.assertEqual(
+            parse_multiplier_ocr(text),
+            {"multiplier": 8, "action_cost": 8, "ticket_cost": 8},
+        )
+        self.assertEqual(
+            parse_multiplier_ocr("奖励倍数 2 + 预计获得 200 4 8 行动力消耗 2"),
+            {"multiplier": 2, "action_cost": 2, "ticket_cost": None},
+        )
+        self.assertEqual(
+            parse_multiplier_ocr("奖励倍数x9 行动力消耗 01"),
+            {"multiplier": None, "action_cost": 1, "ticket_cost": None},
+        )
+
+
+@unittest.skipUnless(
+    HAS_PRIVATE_FIXTURES,
+    "ok_templates 原始截图含个人游戏信息，未随公开仓库发布；这些 OCR/模板回归在本地素材齐全时运行",
+)
+class TestCultivationRecognition(unittest.TestCase):
+    """Real OCR + exported template recognition using TaskTestCase runtime."""
+
+    @classmethod
+    def setUpClass(cls):
+        from ok.test.TaskTestCase import TaskTestCase
+
+        # Reuse the library's managed test runtime without duplicating its setup.
+        class Harness(TaskTestCase):
+            task_class = HeroCultivationTask
+            config = copy.deepcopy(project_config)
+
+        Harness.config["gui"] = None
+        Harness.config["use_gui"] = False
+        Harness.config["mcp"] = {**Harness.config.get("mcp", {}), "enabled": False}
+        Harness.setUpClass()
+        cls.harness_cls = Harness
+        cls.task = Harness.task
+        cls.h = Harness()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.harness_cls.tearDownClass()
+
+    def tearDown(self):
+        self.task.reset_scene()
+
+    def _image(self, name):
+        path = TEMPLATES / name
+        self.assertTrue(path.exists(), f"missing fixture: {path}")
+        self.h.set_image(str(path))
+        self.task.reset_scene()
+        self.h.set_image(str(path))
+        return path
+
+    def test_daily_pve_button_is_selected_not_pvp(self):
+        self._image("daily_tasks_pve.png")
+        boxes = self.task._boxes()
+        button = self.task._find_daily_pve_button(boxes)
+        self.assertIsNotNone(button, self.task._join(boxes)[:400])
+        # PvE rows are lower than the two 切磋 rows in every supplied version.
+        self.assertGreater(button.y, 850)
+        self.assertIn("立即前往", button.name)
+
+    def test_entry_scenes_and_cultivation_overview(self):
+        for name, expected in (
+            ("adventure_map.png", "adventure_map"),
+            ("adventure_map_initial.png", "adventure_map"),
+            ("adventure_cultivation.jpg", "cultivation_overview"),
+            ("cultivation_overview.png", "cultivation_overview"),
+        ):
+            with self.subTest(name=name):
+                self._image(name)
+                boxes = self.task._boxes()
+                text = self.task._join(boxes)
+                self.assertEqual(self.task._scene(boxes), expected, text[:300])
+                if expected == "adventure_map":
+                    self.assertIn("成长", text)
+                    self.assertIn("挑战", text)
+                else:
+                    for category in CATEGORY_CARDS:
+                        self.assertIn(category, text)
+
+    def test_all_dungeon_card_names_are_recognized(self):
+        fixtures = {
+            "基础材料": ("cultivation_basic_materials.png", "cultivation_basic_detail.png"),
+            "异人突破": ("cultivation_hero_breakthrough.png",),
+            "法器突破": ("cultivation_artifact_breakthrough.png",),
+            "异人技能": ("cultivation_skill.png",),
+        }
+        for category, names in fixtures.items():
+            for name in names:
+                with self.subTest(category=category, fixture=name):
+                    self._image(name)
+                    boxes = self.task._boxes()
+                    self.assertEqual(self.task._scene(boxes), "cultivation_detail")
+                    cards = list(self.task._cards_on_detail(boxes).values())
+                    got = {norm_label(c.name) for c in cards}
+                    expected = {norm_label(c) for c in CATEGORY_CARDS[category]}
+                    self.assertEqual(got, expected, self.task._join(boxes)[:400])
+                    self.assertIn("难度1", self.task._join(boxes).replace(" ", ""))
+
+    def test_difficulty_lock_template_distinguishes_locked_rows(self):
+        self._image("difficulty_dropdown_locked.png")
+        boxes = self.task._boxes()
+        entries = self.task._difficulty_entries(boxes)
+        self.assertEqual([n for n, _b in entries], [1, 2, 3, 4])
+        locked = {n for n, b in entries if self.task._is_difficulty_locked(b)}
+        self.assertEqual(locked, {2, 3, 4})
+        self.assertEqual(max(n for n, _b in entries if n not in locked), 1)
+
+    def test_avatar_templates_work_when_roster_order_changes(self):
+        self._image("roster_empty.png")
+        boxes = self.task._boxes()
+        avatars = self.task._detect_avatars(frame=self.task.frame)
+        self.assertEqual(set(avatars), set(CHARACTER_NAMES))
+        self.assertEqual(self.task._roster_roles(boxes, avatars), {})
+        empty_zhang = avatars["张楚岚"].x
+        empty_zhuge = avatars["诸葛青"].x
+        self.assertLess(empty_zhang, empty_zhuge)
+
+        self._image("roster_initial_selected.png")
+        boxes = self.task._boxes()
+        avatars = self.task._detect_avatars(frame=self.task.frame)
+        self.assertEqual(set(avatars), set(CHARACTER_NAMES))
+        # In this saved preset roster order differs: 诸葛青 appears before 张楚岚.
+        self.assertLess(avatars["诸葛青"].x, avatars["张楚岚"].x)
+        roles = self.task._roster_roles(boxes, avatars)
+        self.assertEqual(roles.get("冯宝宝"), "主战")
+        self.assertEqual(roles.get("如花（双头蛇）"), "援助")
+        self.assertEqual(roles.get("诸葛青"), "援助")
+        self.assertEqual(len(roles), 3)
+
+    def test_avatar_templates_negative_on_non_roster_screen(self):
+        self._image("battle_success.png")
+        self.assertEqual(self.task._detect_avatars(frame=self.task.frame), {})
+
+    def test_filled_formation_matches_config_and_skips_reselection(self):
+        self._image("formation_filled.png")
+        boxes = self.task._boxes()
+        self.assertEqual(self.task._scene(boxes), "formation")
+        self.assertTrue(self.task._support_slots_filled())
+        support_avatars = self.task._detect_avatars(
+            frame=self.task.frame, roi=self.task._formation_support_roi()
+        )
+        self.assertEqual(set(support_avatars), {"如花（双头蛇）", "张楚岚"})
+        self.assertTrue(
+            self.task._formation_ready_matching(
+                boxes, "冯宝宝", ["如花（双头蛇）", "张楚岚"]
+            )
+        )
+        # Full but different configured support -> must not blindly deploy.
+        self.assertFalse(
+            self.task._formation_ready_matching(boxes, "冯宝宝", ["如花（双头蛇）", "夏禾"])
+        )
+        # Empty team -> must go through quick formation.
+        self._image("team_edit_empty.png")
+        boxes = self.task._boxes()
+        self.assertFalse(self.task._support_slots_filled())
+        self.assertFalse(
+            self.task._formation_ready_matching(
+                boxes, "冯宝宝", ["如花（双头蛇）", "张楚岚"]
+            )
+        )
+
+    def test_battle_settings_overlay_is_its_own_scene(self):
+        self._image("settings_overlay.png")
+        boxes = self.task._boxes()
+        text = self.task._join(boxes)
+        self.assertEqual(self.task._scene(boxes), "battle_settings")
+        self.assertIn("显示设置", text)
+        self.assertIn("退出战斗", text)
+
+    def test_battle_states_results_and_resources(self):
+        self._image("battle_active.png")
+        boxes = self.task._boxes()
+        text = self.task._join(boxes)
+        self.assertEqual(self.task._scene(boxes), "battle")
+        self.assertIn("当前波次2/3", text.replace(" ", ""))
+        self._image("battle_success.png")
+        boxes = self.task._boxes()
+        self.assertEqual(self.task._scene(boxes), "battle_result")
+        self.assertIn("挑战成功", self.task._join(boxes))
+        stamina, tickets, raw = self.task._read_resources()
+        self.assertEqual((stamina, tickets), (19, 8), raw)
+        self._image("battle_failure.png")
+        boxes = self.task._boxes()
+        self.assertEqual(self.task._scene(boxes), "battle_result")
+        self.assertIn("挑战失败", self.task._join(boxes))
+
+    def test_level_up_notice_is_recognized_by_real_ocr(self):
+        self._image("adventure_level_up.png")
+        boxes = self.task._boxes()
+        text = self.task._join(boxes)
+        self.assertIn("冒险等级提升", text)
+        self.assertIn("点击继续", text)
+        self.assertEqual(self.task._scene(boxes), "other")
+
+    def test_multiplier_dialog_is_recognized_and_parsed(self):
+        self._image("multiplier_dialog.png")
+        boxes = self.task._boxes()
+        self.assertEqual(self.task._scene(boxes), "multiplier_dialog")
+        dlg = self.task.ocr(x=0.29, y=0.30, to_x=0.70, to_y=0.68) or []
+        parsed = parse_multiplier_ocr(self.task._join(dlg))
+        self.assertEqual(parsed["multiplier"], 9)
+        self.assertEqual(parsed["action_cost"], 9)
+        self.assertEqual(parsed["ticket_cost"], 9)
+
+
+class TestBackgroundModeFlag(unittest.TestCase):
+    def test_keep_on_top_is_enabled_on_pynput_interaction(self):
+        fake = SimpleNamespace(
+            log_info=MagicMock(),
+            executor=SimpleNamespace(
+                device_manager=SimpleNamespace(interaction=SimpleNamespace(keep_on_top=False))
+            ),
+        )
+        HeroCultivationTask._enable_keep_on_top(fake)
+        self.assertTrue(fake.executor.device_manager.interaction.keep_on_top)
+        fake.log_info.assert_called_once()
+
+    def test_f11_pauses_then_resumes_and_releases_held_mouse(self):
+        executor = SimpleNamespace(paused=False, pause=MagicMock(), start=MagicMock())
+        fake = SimpleNamespace(
+            _hotkey_paused=False,
+            _hotkey_pause_started=None,
+            _hotkey_paused_total=0.0,
+            _hotkey_resume_generation=0,
+            _stop_requested=threading.Event(),
+            _release_mouse_for_hotkey=MagicMock(),
+            log_info=MagicMock(),
+            log_warning=MagicMock(),
+            executor=executor,
+        )
+        HeroCultivationTask._toggle_pause_hotkey(fake)
+        self.assertTrue(fake._hotkey_paused)
+        fake._release_mouse_for_hotkey.assert_called_once()
+        executor.pause.assert_called_once()
+        executor.start.assert_not_called()
+        HeroCultivationTask._toggle_pause_hotkey(fake)
+        self.assertFalse(fake._hotkey_paused)
+        executor.start.assert_called_once()
+        self.assertEqual(fake._hotkey_resume_generation, 1)
+        self.assertGreaterEqual(fake._hotkey_paused_total, 0)
+
+    def test_f12_stops_task_only_without_closing_runtime(self):
+        event = threading.Event()
+        executor = SimpleNamespace(paused=False, start=MagicMock(), stop=MagicMock())
+        fake = SimpleNamespace(
+            _hotkey_paused=False,
+            _hotkey_pause_started=None,
+            _hotkey_paused_total=0.0,
+            _stop_requested=event,
+            _release_mouse_for_hotkey=MagicMock(),
+            log_info=MagicMock(),
+            log_warning=MagicMock(),
+            executor=executor,
+        )
+        HeroCultivationTask._request_stop_hotkey(fake)
+        self.assertTrue(event.is_set())
+        fake._release_mouse_for_hotkey.assert_called_once()
+        # F12 stops the running task; ok-script GUI/runtime must remain alive.
+        executor.stop.assert_not_called()
+        fake.log_info.assert_called_once()
+        with self.assertRaises(HeroCultivationStopped):
+            HeroCultivationTask._check_stop(fake)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -71,6 +71,31 @@ class YirenTask(BaseTask):
         t = self._join(boxes)
         if not t:
             return "unknown"
+        # ---- 冒险 / 修身之路 / 战斗（日常助手新增流程） ----
+        if "请选择本场奖励倍数" in t:
+            return "multiplier_dialog"
+        if "退出战斗" in t and ("显示设置" in t or "画质设置" in t):
+            return "battle_settings"
+        if "挑战成功" in t or "挑战失败" in t:
+            return "battle_result"
+        if "选择异人" in t and "异人详情" in t:
+            return "roster"
+        if "阵容编辑" in t and "快捷编队" in t:
+            return "formation"
+        if "当前波次" in t or "击败所有敌人" in t:
+            return "battle"
+        if "异人推荐等级" in t and "难度" in t:
+            return "cultivation_detail"
+        if "修身之路" in t and sum(
+            k in t for k in ("基础材料", "异人突破", "法器突破", "异人技能")
+        ) >= 3 and "异人推荐等级" not in t:
+            return "cultivation_overview"
+        if "成长" in t and "挑战" in t and "冒险" in t and "异人推荐等级" not in t:
+            return "adventure_map"
+        # 大厅 OCR 常同时读到左侧「日常任务/今日活跃度」卡片；必须先看
+        # 独有的底部「启程」+其他大厅标记，否则会被误判成日常任务页。
+        if "启程" in t and sum(k in t for k in HUB_MARKERS) >= 2:
+            return "hub"
         if "收件箱" in t or ("赠礼记录" in t and "键领取" in t):
             return "mail"
         if "今日活跃度" in t:

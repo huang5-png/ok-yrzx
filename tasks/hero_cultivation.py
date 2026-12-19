@@ -1,0 +1,1189 @@
+"""修身之路：大厅『启程』进冒险副本，自动选副本、难度与倍数并完成战斗。
+
+设计分辨率 2560x1440。识别以 ok-script OCR 为主，角色头像和目标难度
+的锁图标使用 ``ok_templates`` 标注后由 ``generate_templates`` 导出的命名模板。
+键鼠输入全部是真实键鼠事件，不读内存、不改游戏文件。
+"""
+from __future__ import annotations
+
+import re
+import threading
+import time
+
+from ok.feature.Box import Box
+
+from tasks.common import DESIGN_H, DESIGN_W, YirenTask
+
+
+ELEMENTS = ("金", "木", "水", "火", "土")
+CATEGORY_CARDS = {
+    "基础材料": ("异人经验", "法器经验", "佩玉经验", "铜币"),
+    "异人突破": tuple(f"异人突破·{e}" for e in ELEMENTS),
+    "法器突破": tuple(f"法器突破·{e}" for e in ELEMENTS),
+    "异人技能": tuple(f"异人技能·{e}" for e in ELEMENTS),
+}
+ALL_TARGETS = tuple(t for cards in CATEGORY_CARDS.values() for t in cards)
+CATEGORY_TAP = {
+    "基础材料": (360, 1320),
+    "异人突破": (800, 1320),
+    "法器突破": (1500, 1320),
+    "异人技能": (2250, 1320),
+}
+
+# 角色头像模板：内部区域避开角标、等级与选中边框；即使名单顺序变化也能
+# 在整条名单 ROI 内找到同一角色。
+AVATAR_FEATURES = {
+    "冯宝宝": "avatar_fengbaobao",
+    "如花（双头蛇）": "avatar_ruhua",
+    "张楚岚": "avatar_zhangchulan",
+    "诸葛青": "avatar_zhugeqing",
+    "张楚岚（绛宫雷）": "avatar_zhangchulan_lei",
+    "夏禾": "avatar_xiahe",
+}
+CHARACTER_NAMES = tuple(AVATAR_FEATURES)
+DEFAULT_MAIN = "冯宝宝"
+DEFAULT_ASSISTS = ["如花（双头蛇）", "张楚岚"]
+DEFAULT_TARGETS = ["异人经验"]
+
+
+class HeroCultivationStopped(Exception):
+    """Raised inside the task when the user presses F12."""
+
+
+def _norm(text: str) -> str:
+    """Normalize OCR punctuation/whitespace for Chinese game labels."""
+    text = re.sub(r"\s+", "", str(text or ""))
+    for ch in ("•", "・", "．", "‧", "∙"):
+        text = text.replace(ch, "·")
+    text = text.replace("(", "（").replace(")", "）")
+    return text
+
+
+_CHAR_LOOKUP = {_norm(name): name for name in CHARACTER_NAMES}
+_CHAR_LOOKUP.update({
+    _norm("如花"): "如花（双头蛇）",
+    _norm("张楚岚（绛宫雷）"): "张楚岚（绛宫雷）",
+    _norm("张楚岚(绛宫雷)"): "张楚岚（绛宫雷）",
+})
+_TARGET_LOOKUP = {_norm(name): name for name in ALL_TARGETS}
+
+
+def canonical_character(name):
+    return _CHAR_LOOKUP.get(_norm(name))
+
+
+def canonical_target(name):
+    return _TARGET_LOOKUP.get(_norm(name))
+
+
+def category_for_target(target: str) -> str:
+    for category, cards in CATEGORY_CARDS.items():
+        if target in cards:
+            return category
+    raise ValueError(f"未知副本目标: {target!r}")
+
+
+def parse_multiplier_ocr(text: str):
+    """Parse the multiplier dialog's OCR text (labels + numbers, any order)."""
+    text = re.sub(r"\s+", " ", str(text or ""))
+    value = re.search(r"奖励倍数\s*(\d+)", text)
+    action = re.search(r"行动力消耗\D{0,8}(\d+)", text)
+    ticket = re.search(r"行动特许消耗\D{0,10}(\d+)", text)
+    return {
+        "multiplier": int(value.group(1)) if value else None,
+        "action_cost": int(action.group(1)) if action else None,
+        "ticket_cost": int(ticket.group(1)) if ticket else None,
+    }
+
+
+class HeroCultivationTask(YirenTask):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.name = "修身之路（自动战斗）"
+        self.description = (
+            "大厅启程→冒险副本→成长→修身之路；识别副本卡片、最高未锁难度、"
+            "最高可用奖励倍数，快捷编队自动战斗，胜利后连续『再次挑战』直到行动力耗尽；"
+            "运行中 F11 暂停/继续，F12 停止本次脚本（保留 ok-script GUI/运行时）"
+        )
+        self.default_config = {
+            "主战角色": DEFAULT_MAIN,
+            "援助角色": list(DEFAULT_ASSISTS),
+            "挑战目标": list(DEFAULT_TARGETS),
+            "最大挑战次数": 0,
+        }
+        self.config_description = {
+            "主战角色": "快捷编队的主战位；支持：冯宝宝、如花（双头蛇）、张楚岚、诸葛青、张楚岚（绛宫雷）、夏禾",
+            "援助角色": "勾选要出战的援助角色（最多2名，自动忽略主战角重复项与多余项）",
+            "挑战目标": "勾选要刷的副本，按下列顺序循环；每次自动取当前资源可支付的最高奖励倍数",
+            "最大挑战次数": "0=不限制，一直打到行动力耗尽；也可设 1-200 限制本次最多战斗场数",
+        }
+        self.config_type = {
+            "主战角色": {"type": "drop_down", "options": list(CHARACTER_NAMES)},
+            "援助角色": {"type": "multi_selection", "options": list(CHARACTER_NAMES)},
+            "挑战目标": {"type": "multi_selection", "options": list(ALL_TARGETS)},
+            "最大挑战次数": {"min": 0, "max": 200},
+        }
+        self._last_battle_result = None
+        self._hotkey_listener = None
+        self._hotkey_down = set()
+        self._hotkey_paused = False
+        self._hotkey_pause_started = None
+        self._hotkey_paused_total = 0.0
+        self._hotkey_resume_generation = 0
+        self._stop_requested = threading.Event()
+
+    # ------------------------------------------------------------------ input
+    def _start_hotkeys(self):
+        if getattr(self, "_hotkey_listener", None) is not None:
+            return
+        from pynput import keyboard
+
+        self._hotkey_down = set()
+        self._hotkey_paused = False
+        self._hotkey_pause_started = None
+        self._hotkey_paused_total = 0.0
+        self._hotkey_resume_generation = 0
+        self._stop_requested = threading.Event()
+
+        def on_press(key):
+            if key in self._hotkey_down:
+                return
+            self._hotkey_down.add(key)
+            try:
+                if key == keyboard.Key.f11:
+                    self._toggle_pause_hotkey()
+                elif key == keyboard.Key.f12:
+                    self._request_stop_hotkey()
+            except Exception as e:
+                self.log_warning(f"热键处理异常: {e}")
+
+        def on_release(key):
+            self._hotkey_down.discard(key)
+
+        listener = keyboard.Listener(on_press=on_press, on_release=on_release)
+        listener.daemon = True
+        listener.start()
+        self._hotkey_listener = listener
+        self.log_info("热键已启用: F11 暂停/继续，F12 停止本次脚本（GUI保持打开）")
+
+    def _stop_hotkeys(self):
+        listener = getattr(self, "_hotkey_listener", None)
+        self._hotkey_listener = None
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+        self._hotkey_down = set()
+
+    def _release_mouse_for_hotkey(self):
+        try:
+            from pynput.mouse import Button, Controller
+
+            controller = Controller()
+            controller.release(Button.left)
+        except Exception as e:
+            self.log_warning(f"热键松开左键失败: {e}")
+
+    def _toggle_pause_hotkey(self):
+        if getattr(self, "_stop_requested", None) is not None and self._stop_requested.is_set():
+            return
+        if not self._hotkey_paused:
+            self._hotkey_paused = True
+            self._hotkey_pause_started = time.monotonic()
+            # Release held basic-attack button immediately; resume re-holds it.
+            self._release_mouse_for_hotkey()
+            self.log_info("F11: 已暂停（松开鼠标左键）；再按 F11 继续")
+            self.executor.pause()
+        else:
+            self._hotkey_paused = False
+            if self._hotkey_pause_started is not None:
+                self._hotkey_paused_total += time.monotonic() - self._hotkey_pause_started
+                self._hotkey_pause_started = None
+            self._hotkey_resume_generation += 1
+            self.log_info("F11: 继续运行")
+            self.executor.start()
+
+    def _request_stop_hotkey(self):
+        if getattr(self, "_stop_requested", None) is not None and self._stop_requested.is_set():
+            return
+        self._stop_requested.set()
+        self._release_mouse_for_hotkey()
+        was_paused = getattr(self, "_hotkey_paused", False)
+        self._hotkey_paused = False
+        if self._hotkey_pause_started is not None:
+            self._hotkey_paused_total += time.monotonic() - self._hotkey_pause_started
+            self._hotkey_pause_started = None
+        if was_paused or getattr(self.executor, "paused", False):
+            try:
+                self.executor.start()
+            except Exception:
+                pass
+        # F12 stops only this task. Do NOT call executor.stop(): GUI/runtime must
+        # stay open so the user can edit settings or start again.
+        self.log_info("F12: 收到停止指令，已松开鼠标，正在停止本次修身之路（不关闭GUI）…")
+
+    def _paused_seconds(self):
+        total = getattr(self, "_hotkey_paused_total", 0.0)
+        started = getattr(self, "_hotkey_pause_started", None)
+        if started is not None:
+            total += time.monotonic() - started
+        return total
+
+    def _check_stop(self):
+        event = getattr(self, "_stop_requested", None)
+        if event is not None and event.is_set():
+            raise HeroCultivationStopped("F12 用户停止运行")
+
+    def _enable_keep_on_top(self):
+        """Enable ok-script Pynput's built-in auto-raise for covered/background windows.
+
+        The game is still driven by real input, so it must be visible/non-minimized;
+        when another window takes focus, the next input call re-raises it (at most
+        once per 0.5s). BitBlt_RenderFull capture keeps working while covered.
+        """
+        try:
+            interaction = self.executor.device_manager.interaction
+            if hasattr(interaction, "keep_on_top") and not interaction.keep_on_top:
+                interaction.keep_on_top = True
+                self.log_info("输入模式: Pynput keep_on_top 已启用（窗口不在前台时自动置前再输入）")
+            elif hasattr(interaction, "keep_on_top"):
+                self.log_info("输入模式: Pynput keep_on_top 已开启")
+        except Exception as e:
+            self.log_info(f"启用 keep_on_top 跳过: {e}")
+
+    def _focus_game(self):
+        """Bring the game to foreground; Pynput silently drops background input."""
+        try:
+            self.ensure_in_front()
+        except Exception as e:
+            self.log_info(f"ensure_in_front skipped: {e}")
+
+    def _tap(self, x, y, wait=0.8):
+        self._focus_game()
+        return super()._tap(x, y, wait)
+
+    def _tap_box(self, box, wait=0.8):
+        self._focus_game()
+        return super()._tap_box(box, wait)
+
+    # ------------------------------------------------------------------ config
+    def _team_settings(self):
+        cfg = getattr(self, "config", None) or {}
+        raw_main = cfg.get("主战角色", DEFAULT_MAIN)
+        main = canonical_character(raw_main)
+        if not main:
+            raise RuntimeError(f"软件设置里的主战角色不受支持: {raw_main!r}")
+        raw_assists = cfg.get("援助角色", DEFAULT_ASSISTS)
+        if isinstance(raw_assists, str):
+            raw_assists = re.split(r"[,，\n]", raw_assists)
+        assists = []
+        for raw in raw_assists or []:
+            name = canonical_character(raw)
+            if not name:
+                raise RuntimeError(f"软件设置里的援助角色不受支持: {raw!r}")
+            if name == main or name in assists:
+                continue
+            assists.append(name)
+        if len(assists) > 2:
+            extra = assists[2:]
+            assists = assists[:2]
+            self.log_warning(f"援助位只有2个，忽略多余选择: {extra}")
+        return main, assists
+
+    def _target_settings(self):
+        cfg = getattr(self, "config", None) or {}
+        raw = cfg.get("挑战目标", DEFAULT_TARGETS)
+        if isinstance(raw, str):
+            raw = re.split(r"[,，\n]", raw)
+        targets = []
+        for item in raw or []:
+            target = canonical_target(item)
+            if not target:
+                raise RuntimeError(f"未知的挑战目标: {item!r}")
+            if target not in targets:
+                targets.append(target)
+        if not targets:
+            raise RuntimeError("未选择任何挑战目标，请先在任务设置里勾选副本")
+        return targets
+
+    def _max_runs(self):
+        cfg = getattr(self, "config", None) or {}
+        try:
+            value = int(cfg.get("最大挑战次数", 0))
+        except (TypeError, ValueError):
+            value = 0
+        return max(0, min(200, value))
+
+    # -------------------------------------------------------------- OCR utils
+    def _wait_text(self, predicate, timeout=12.0, interval=0.6, desc="页面"):
+        started = time.monotonic()
+        last_boxes, last_text = [], ""
+        while True:
+            self._check_stop()
+            last_boxes = self._boxes()
+            last_text = self._join(last_boxes)
+            if predicate(last_boxes, last_text):
+                return last_boxes
+            if time.monotonic() - started - self._paused_seconds() >= timeout:
+                raise RuntimeError(
+                    f"等待{desc}超时，OCR: {last_text[:220]}"
+                )
+            self.sleep(interval)
+
+    @staticmethod
+    def _exact_boxes(boxes, wanted, where=None):
+        wanted_norm = _norm(wanted)
+        result = []
+        for b in boxes:
+            if _norm(getattr(b, "name", "")) != wanted_norm:
+                continue
+            if where is not None and not where(b):
+                continue
+            result.append(b)
+        return result
+
+    def _find_daily_pve_button(self, boxes):
+        """在日常任务页找【冒险/行动力】描述同行的『立即前往』按钮。"""
+        descs = []
+        for b in boxes:
+            name = getattr(b, "name", "") or ""
+            if "冒险" not in name:
+                continue
+            if not any(k in name for k in ("行动力", "修身之路", "研武之路", "觅宝之路")):
+                continue
+            descs.append(b)
+        buttons = [
+            b for b in boxes
+            if "立即前往" in (getattr(b, "name", "") or "") and b.x > 1600
+        ]
+        pairs = []
+        for b in buttons:
+            cy = b.y + b.height / 2
+            for d in descs:
+                dy = d.y + d.height / 2
+                if abs(cy - dy) <= max(28, 0.55 * max(b.height, d.height)):
+                    pairs.append((d.y, b))
+        if not pairs:
+            return None
+        pairs.sort(key=lambda item: item[0])
+        return pairs[0][1]
+
+    def _read_resources(self):
+        """Read action power (x/100) and action-permit tickets from top HUD."""
+        boxes = self.ocr(x=0.70, y=0.0, to_x=0.972, to_y=0.12) or []
+        text = self._join(boxes)
+        m = re.search(r"(\d{1,3})\s*/\s*(\d{1,3})", text)
+        stamina = int(m.group(1)) if m else None
+        tickets = None
+        w = getattr(self, "width", None) or DESIGN_W
+        for b in boxes:
+            token = (getattr(b, "name", "") or "").strip()
+            if b.x > w * 0.895 and re.fullmatch(r"\d{1,3}", token):
+                tickets = int(token)
+        return stamina, tickets, text
+
+    # ------------------------------------------------------ cultivation entry
+    def _recover_to_hub(self, attempts=16):
+        """Like ensure_hub, but first exits leftover battle/settlement/roster overlays.
+
+        ESC does not dismiss a battle settlement, so generic ensure_hub would
+        spin there when an attempt starts just after the previous fight. If the
+        task starts while a fight is still running (or paused on ESC settings),
+        use the menu's bottom-right 退出战斗 + 确认, which returns 挑战失败.
+        """
+        self._enable_keep_on_top()
+        for _ in range(attempts):
+            boxes = self._dismiss_post_battle_notices()
+            scene = self._scene(boxes)
+            if scene == "hub":
+                return boxes
+            if scene == "battle":
+                self.log_info("收尾: 检测到未打完的战斗，按 ESC 打开战斗设置")
+                self._focus_game()
+                self.send_key("esc", down_time=0.08)
+                self.sleep(1.6)
+                continue
+            if scene == "battle_settings":
+                text = _norm(self._join(boxes))
+                if "确认退出" in text or "视为挑战失败" in text:
+                    confirms = [
+                        b for b in self._exact_boxes(boxes, "确认")
+                        if b.x > (self.width or DESIGN_W) * 0.50
+                    ]
+                    self.log_info("残留战斗: 确认退出（本场记为挑战失败）")
+                    if confirms:
+                        self._tap_box(confirms[-1], wait=4.0)
+                    else:
+                        self._tap(1436, 908, wait=4.0)
+                else:
+                    exits = [
+                        b for b in boxes
+                        if "退出战斗" in _norm(getattr(b, "name", ""))
+                        and b.x > (self.width or DESIGN_W) * 0.75
+                    ]
+                    self.log_info("残留战斗: 点击 ESC 设置页右下角『退出战斗』")
+                    if exits:
+                        self._tap_box(exits[-1], wait=1.6)
+                    else:
+                        self._tap(2269, 1308, wait=1.6)
+                continue
+            if scene == "unknown":
+                # Loading/transition after exiting a battle: do not send ESC
+                # blindly into an unknown modal; give the game a moment.
+                self.sleep(1.5)
+                continue
+            if scene == "multiplier_dialog":
+                self.log_info("收尾: 取消未确认的奖励倍数弹窗")
+                self._tap(1120, 1007, wait=0.9)
+                continue
+            if scene == "battle_result":
+                exits = [
+                    b for b in self._exact_boxes(boxes, "退出")
+                    if b.x > (self.width or DESIGN_W) * 0.70
+                ]
+                if exits:
+                    self.log_info("收尾: 退出上一场战斗结算")
+                    self._tap_box(exits[-1], wait=2.0)
+                    continue
+                # OCR miss fallback: button is fixed at bottom-right.
+                self._tap(2260, 1310, wait=2.0)
+                continue
+            try:
+                self.ensure_in_front()
+            except Exception as e:
+                self.log_info(f"ensure_in_front skipped: {e}")
+            self.sleep(0.2)
+            self._focus_game()
+            self.send_key("esc")
+            self.sleep(1.2)
+        boxes = self._boxes()
+        scene = self._scene(boxes)
+        if scene == "hub":
+            return boxes
+        raise RuntimeError(f"无法返回主界面，当前画面[{scene}]，OCR: {self._join(boxes)[:180]}")
+
+    def _dismiss_post_battle_notices(self, max_clicks=4):
+        """Dismiss full-screen level-up notices, which need one click to continue."""
+        boxes = self._boxes()
+        for _ in range(max_clicks):
+            text = self._join(boxes)
+            if not any(k in text for k in ("冒险等级提升", "点击继续")):
+                return boxes
+            self.log_info("识别到『冒险等级提升/点击继续』提示，点击一下继续")
+            self._tap(1280, 720, wait=1.8)
+            boxes = self._boxes()
+        return boxes
+
+    def _enter_cultivation_from_hub(self):
+        """主界面右下角『启程』→ 冒险地图 → 成长 → 修身之路。
+
+        实测日常任务推进到一半（如行动力 10/20）时同行的『立即前往』会点不动；
+        大厅『启程』始终能进冒险副本，因此作为稳定入口。日常页只用于识别/回归，
+        不再依赖它的按钮可点性。
+        """
+        boxes = self._recover_to_hub()
+        entries = [
+            b for b in self._exact_boxes(boxes, "启程")
+            if b.x > (self.width or DESIGN_W) * 0.75
+            and b.y > (self.height or DESIGN_H) * 0.80
+        ]
+        if entries:
+            self.log_info("从大厅右下角『启程』进入冒险副本（日常进度过半时仍可用）")
+            self._tap_box(entries[0], wait=2.6)
+        else:
+            self.log_info("OCR未定位启程按钮，使用已实测的大厅右下角坐标")
+            self._tap(2300, 1325, wait=2.6)
+        boxes = self._wait_text(
+            lambda b, t: self._scene(b) == "adventure_map",
+            timeout=12,
+            desc="冒险地图（启程后的 PvE 副本页）",
+        )
+        text = self._join(boxes)
+        if "修身之路" not in text:
+            self.log_info("冒险地图: 点击右下角成长图标")
+            self._tap(2062, 1250, wait=1.8)
+            boxes = self._wait_text(
+                lambda _b, t: "修身之路" in t and "研武之路" in t,
+                timeout=8,
+                desc="成长面板",
+            )
+        rows = [b for b in boxes if "修身之路" in (getattr(b, "name", "") or "")]
+        if not rows:
+            raise RuntimeError(f"找不到修身之路入口；OCR: {self._join(boxes)[:220]}")
+        h = getattr(self, "height", None) or DESIGN_H
+        row_cy = rows[0].y + rows[0].height / 2
+        self._tap(2200, int(round(row_cy * DESIGN_H / h)), wait=2.2)
+        self._wait_text(
+            lambda b, t: self._scene(b) == "cultivation_overview",
+            timeout=10,
+            desc="修身之路总览",
+        )
+        self.log_info("已进入: 冒险 → 成长 → 修身之路")
+
+    def _open_target_card(self, target):
+        """From overview (or current detail) open category and click target card."""
+        cat = category_for_target(target)
+        boxes, sc = None, "unknown"
+        for _ in range(5):
+            boxes = self._dismiss_post_battle_notices()
+            sc = self._scene(boxes)
+            if sc in ("cultivation_detail", "cultivation_overview"):
+                break
+            self.sleep(0.7)
+        if sc == "cultivation_detail":
+            self._focus_game()
+            self.send_key("esc")
+            self.sleep(1.4)
+            boxes = self._dismiss_post_battle_notices()
+            sc = self._scene(boxes)
+        if sc != "cultivation_overview":
+            raise RuntimeError(
+                f"不在修身之路总览，当前[{sc}]，OCR: {self._join(boxes)[:180]}"
+            )
+        labels = [
+            b for b in boxes
+            if _norm(b.name) == _norm(cat)
+        ]
+        if not labels:
+            raise RuntimeError(f"总览未识别到副本入口 {cat!r}，OCR: {self._join(boxes)[:220]}")
+        self.log_info(f"识别到副本分支 {cat}，点击进入")
+        self._tap(*CATEGORY_TAP[cat], wait=2.0)
+        cat_norm = _norm(cat)
+
+        def detail_ready(candidate_boxes, _text):
+            if self._scene(candidate_boxes) != "cultivation_detail":
+                return False
+            height = getattr(self, "height", None) or DESIGN_H
+            return any(
+                _norm(getattr(x, "name", "")) == cat_norm and x.y < height * 0.35
+                for x in candidate_boxes
+            )
+
+        boxes = self._wait_text(
+            detail_ready,
+            timeout=10,
+            desc=f"{cat}副本页",
+        )
+        cards_here = self._cards_on_detail(boxes)
+        expected = set(CATEGORY_CARDS[cat])
+        missing = sorted(expected - set(cards_here))
+        if missing:
+            raise RuntimeError(f"{cat} 页面未识别到卡片 {missing}；OCR: {self._join(boxes)[:260]}")
+        wanted_norm = _norm(target)
+        found = cards_here.get(wanted_norm)
+        if found is None:
+            raise RuntimeError(
+                f"{cat} 页面未识别到目标 {target!r}，已识别: {list(cards_here.values())}"
+            )
+        h = getattr(self, "height", None) or DESIGN_H
+        cx = int(found.x + found.width / 2)
+        # 点击卡片中部，避开可能变化的标题字形；横向由识别到的标题锚定。
+        cy = int(round(500 * h / DESIGN_H))
+        self._focus_game()
+        self.click(cx, cy)
+        self.sleep(1.1)
+        self.log_info(f"已选择副本: {target}")
+
+    def _cards_on_detail(self, boxes):
+        """Return normalized card title -> OCR box for the current category."""
+        h = getattr(self, "height", None) or DESIGN_H
+        result = {}
+        for b in boxes:
+            name = _norm(getattr(b, "name", ""))
+            if name in _TARGET_LOOKUP and b.y > h * 0.45 and b.y < h * 0.72:
+                result[name] = b
+        return result
+
+    # --------------------------------------------------------------- multiplier
+    def _read_multiplier_dialog(self):
+        dlg_boxes = self.ocr(x=0.29, y=0.30, to_x=0.70, to_y=0.68) or []
+        text = self._join(dlg_boxes)
+        return parse_multiplier_ocr(text), text
+
+    def _set_max_multiplier(self, category, stamina, tickets):
+        """Use the game's max control and verify the affordable multiplier/cost.
+
+        Action power pays every run. 行动特许 (action permits) gate multipliers
+        above x1: e.g. 19 stamina + 8 permits -> max control selects x8; after
+        those permits are spent, max control falls back to x1 for 1 stamina.
+        The max control therefore implements the exact highest allowed value.
+        We verify its displayed costs against the HUD before confirming.
+        """
+        self._tap(1910, 1305, wait=1.0)
+        self._wait_text(
+            lambda _b, t: "请选择本场奖励倍数" in t,
+            timeout=6,
+            desc="奖励倍数弹窗",
+        )
+        self._tap(1705, 640, wait=0.8)
+        # Dialog text only: avoids reward names/icons behind the mask.
+        info, dlg_text = self._read_multiplier_dialog()
+        if info["multiplier"] is None:
+            self._tap(1705, 640, wait=0.6)
+            info, dlg_text = self._read_multiplier_dialog()
+        value = info["multiplier"]
+        if value is None:
+            self._tap(1120, 1007, wait=0.8)
+            raise RuntimeError(f"奖励倍数弹窗未能识别倍率数值: {dlg_text[:220]}")
+        if value <= 0:
+            self._tap(1120, 1007, wait=0.8)
+            return None
+        action_cost = info["action_cost"] if info["action_cost"] not in (None, 0) else value
+        # x1 needs no permit (the dialog has no permit-cost row at x1).
+        ticket_cost = info["ticket_cost"] if info["ticket_cost"] is not None else (0 if value == 1 else value)
+        affordable = value > 0 and action_cost is not None and stamina >= action_cost
+        if affordable and ticket_cost > 0:
+            affordable = tickets is not None and tickets >= ticket_cost
+        if not affordable:
+            self.log_info(
+                f"资源不足，跳过本场: 选择 x{value} 需行动力{action_cost}"
+                + (f"、行动特许{ticket_cost}" if ticket_cost > 0 else "")
+                + f"；当前行动力{stamina}、行动特许{tickets}"
+            )
+            self._tap(1120, 1007, wait=0.8)
+            return None
+        self._tap(1440, 1006, wait=1.0)
+        after = self._join(self._boxes())
+        m = re.search(r"奖励倍数\s*[xX×]?\s*(\d+)", after)
+        shown = int(m.group(1)) if m else None
+        if shown is not None and shown != value:
+            self.log_warning(f"奖励倍数确认后界面为 x{shown}，弹窗读到 x{value}")
+        self.log_info(
+            f"奖励倍数: 自动取最高可用 x{value}（行动力-{action_cost}"
+            + (f"，行动特许-{ticket_cost}" if ticket_cost > 0 else "")
+            + "）"
+        )
+        return {"multiplier": value, "action_cost": action_cost, "ticket_cost": ticket_cost}
+
+    # --------------------------------------------------------------- difficulty
+    def _difficulty_entries(self, boxes):
+        """Parse dropdown OCR rows -> list of (number, box) below the header."""
+        h = getattr(self, "height", None) or DESIGN_H
+        rows = []
+        threshold = h * 0.18
+        for b in boxes:
+            name = _norm(getattr(b, "name", ""))
+            m = re.fullmatch(r"难度(\d+)", name)
+            if not m:
+                continue
+            if b.y + b.height / 2 <= threshold:
+                continue
+            rows.append((int(m.group(1)), b))
+        # De-dup repeated OCR tokens of one row by y proximity, keeping best confidence.
+        rows.sort(key=lambda item: item[1].y)
+        dedup = []
+        for n, b in rows:
+            if dedup and abs(b.y - dedup[-1][1].y) < 18:
+                if getattr(b, "confidence", 0) > getattr(dedup[-1][1], "confidence", 0):
+                    dedup[-1] = (n, b)
+            else:
+                dedup.append((n, b))
+        return dedup
+
+    def _is_difficulty_locked(self, box):
+        w = getattr(self, "width", None) or DESIGN_W
+        sx = w / DESIGN_W
+        roi = Box(
+            max(0, int(box.x - 18 * sx)),
+            max(0, int(box.y - 12)),
+            int(92 * sx),
+            max(int(box.height + 24), int(48 * (getattr(self, "height", None) or DESIGN_H) / DESIGN_H)),
+            name="difficulty_lock_roi",
+        )
+        return self.find_one("difficulty_lock", threshold=0.90, box=roi) is not None
+
+    def _difficulty_scan(self, boxes=None):
+        boxes = self._boxes() if boxes is None else boxes
+        entries = self._difficulty_entries(boxes)
+        if not entries:
+            self._tap(2280, 233, wait=0.9)
+            boxes = self._boxes()
+            entries = self._difficulty_entries(boxes)
+        if not entries:
+            entries = self._difficulty_entries(boxes)
+        scanned = []
+        for number, box in sorted(entries, key=lambda x: x[0]):
+            locked = self._is_difficulty_locked(box)
+            scanned.append({"number": number, "box": box, "locked": locked})
+        return boxes, scanned
+
+    def _select_difficulty(self):
+        boxes, entries = self._difficulty_scan()
+        if not entries:
+            raise RuntimeError(f"难度下拉未识别到任何难度项；OCR: {self._join(boxes)[:220]}")
+        state = "，".join(f"难度{x['number']}={'锁' if x['locked'] else '可用'}" for x in entries)
+        self.log_info(f"难度识别: {state}")
+        unlocked = [x["number"] for x in entries if not x["locked"]]
+        if not unlocked:
+            raise RuntimeError("难度下拉没有识别到任何未锁定的难度")
+        highest = max(unlocked)
+        choice = next(x for x in entries if x["number"] == highest)
+        self._tap_box(choice["box"], wait=1.0)
+        after = self._join(self._boxes())
+        if not re.search(rf"难度\s*{highest}(?!\d)", after):
+            raise RuntimeError(f"选择最高可用难度 {highest} 后界面未确认；OCR: {after[:180]}")
+        # Dropdown should be closed now (only one 难度 token in header/current).
+        self.log_info(f"难度: 选择当前可打的最高未锁难度 {highest}")
+        return highest
+
+    # ------------------------------------------------------------ roster / team
+    def _roster_roi(self):
+        # Covers all six observed portrait positions with generous side margins.
+        return self.box_of_screen(0.07, 0.155, 0.715, 0.40, name="roster_roi")
+
+    def _formation_support_roi(self):
+        return self.box_of_screen(0.765, 0.27, 0.955, 0.56, name="formation_support_roi")
+
+    def _detect_avatars(self, frame=None, threshold=0.92, roi=None):
+        roi = self._roster_roi() if roi is None else roi
+        found = {}
+        for canonical, feature in AVATAR_FEATURES.items():
+            box = self.find_one(feature, threshold=threshold, box=roi, frame=frame)
+            if box is not None:
+                found[canonical] = box
+        return found
+
+    def _support_slots_filled(self, frame=None):
+        """True when both 援助位 cards visibly contain portraits (not + placeholders)."""
+        import numpy as np
+
+        frame = self.frame if frame is None else frame
+        if frame is None:
+            return False
+        h, w = frame.shape[:2]
+        roi = frame[int(h * 0.285):int(h * 0.545), int(w * 0.79):int(w * 0.94), :3]
+        if roi.size == 0:
+            return False
+        lum = roi.astype(np.float32).mean(axis=2)
+        # Measured 2560x1440 fixtures: filled ≈17% pixels brighter than 75,
+        # empty support placeholders ≈0.2%. Threshold 6% leaves wide margin.
+        return float((lum > 75).mean()) > 0.06
+
+    def _formation_ready_matching(self, boxes, main, assists):
+        """Fast path: configured main name + both configured assist portraits present."""
+        if len(assists) != 2:
+            return False
+        if _norm(main) not in _norm(self._join(boxes)):
+            return False
+        if not self._support_slots_filled():
+            return False
+        found = self._detect_avatars(frame=self.frame, roi=self._formation_support_roi())
+        return set(found) == set(assists)
+
+    def _roster_roles(self, boxes=None, avatars=None):
+        """Map OCR 主战/援助 badges to the nearest recognized portrait."""
+        boxes = self._boxes() if boxes is None else boxes
+        avatars = self._detect_avatars() if avatars is None else avatars
+        roles = {}
+        if not avatars:
+            return roles
+        h = getattr(self, "height", None) or DESIGN_H
+        for b in boxes:
+            raw = re.sub(r"\s+", "", getattr(b, "name", "") or "")
+            if len(raw) > 6:
+                continue
+            role = "主战" if "主战" in raw else ("援助" if "援助" in raw else None)
+            if role is None:
+                continue
+            # Badges sit on the upper-right of each card, above the avatar patch.
+            if not (h * 0.145 < b.y < h * 0.235):
+                continue
+            cx = b.x + b.width / 2
+            nearest = min(
+                avatars.items(),
+                key=lambda item: abs((item[1].x + item[1].width / 2) - cx),
+            )
+            dist = abs((nearest[1].x + nearest[1].width / 2) - cx)
+            if dist <= 125 * ((getattr(self, "width", None) or DESIGN_W) / DESIGN_W):
+                roles[nearest[0]] = role
+        return roles
+
+    def _click_avatar(self, box, wait=0.65):
+        self._focus_game()
+        self.click(int(box.x + box.width / 2), int(box.y + box.height / 2))
+        self.sleep(wait)
+
+    def _configure_team(self, main, assists):
+        """在快捷编队界面清空旧选择并按 主战→援助 的顺序重新选择。"""
+        self.log_info(f"角色识别: 配置阵容 主战={main} 援助={assists}")
+        # Clear all currently assigned characters (including stale presets).
+        for _ in range(6):
+            boxes = self._boxes()
+            avatars = self._detect_avatars(frame=self.frame)
+            roles = self._roster_roles(boxes, avatars)
+            if not roles:
+                break
+            name = next(iter(roles))
+            if name not in avatars:
+                raise RuntimeError(f"无法定位已选角色头像 {name}")
+            self._click_avatar(avatars[name])
+        else:
+            raise RuntimeError(f"快捷编队清空旧阵容失败，仍有: {roles}")
+
+        desired = [main] + list(assists)
+        for index, name in enumerate(desired):
+            boxes = self._boxes()
+            avatars = self._detect_avatars(frame=self.frame)
+            if name not in avatars:
+                raise RuntimeError(
+                    f"快捷编队名单未识别到角色 {name}；已识别: {list(avatars)}"
+                )
+            self._click_avatar(avatars[name], wait=0.75)
+            # Re-read OCR + templates after each pick; roster order can change.
+            roles = {}
+            for _ in range(3):
+                boxes = self._boxes()
+                avatars = self._detect_avatars(frame=self.frame)
+                roles = self._roster_roles(boxes, avatars)
+                expected_role = "主战" if index == 0 else "援助"
+                if roles.get(name) == expected_role:
+                    break
+                self.sleep(0.35)
+            expected_role = "主战" if index == 0 else "援助"
+            if roles.get(name) != expected_role:
+                raise RuntimeError(
+                    f"选择 {name} 后未识别为{expected_role}；当前角色: {roles}"
+                )
+
+        boxes = self._boxes()
+        avatars = self._detect_avatars(frame=self.frame)
+        roles = self._roster_roles(boxes, avatars)
+        got_main = [n for n, r in roles.items() if r == "主战"]
+        got_assists = [n for n, r in roles.items() if r == "援助"]
+        if got_main != [main] or set(got_assists) != set(assists) or len(roles) != len(desired):
+            raise RuntimeError(
+                f"快捷编队校验失败: 期望 主战[{main}] 援助{assists}，实际 {roles}"
+            )
+        self.log_info(f"快捷编队校验通过: {roles}")
+        self._tap(2290, 1310, wait=1.6)
+
+    # ------------------------------------------------------------------ battle
+    def _combat_loop(self, timeout=175.0):
+        """Hold basic attack and weave timed skill/assist presses until result."""
+        px, py = self._px(1280, 720)
+        started = time.monotonic()
+        i = 0
+        last_wave = None
+        result = None
+        self.log_info("战斗: 按住普攻（自动连段），按节奏穿插 Q/E/R/C/1/2")
+        self._focus_game()
+        self.mouse_down(px, py)
+        resume_generation = getattr(self, "_hotkey_resume_generation", 0)
+        try:
+            while time.monotonic() - started - self._paused_seconds() < timeout:
+                self._check_stop()
+                if getattr(self, "_hotkey_paused", False):
+                    # F11 may arrive just after/before executor.sleep starts.
+                    # It has already released LMB in the listener thread.
+                    self.sleep(0.05)
+                    continue
+                current_generation = getattr(self, "_hotkey_resume_generation", 0)
+                if current_generation != resume_generation:
+                    resume_generation = current_generation
+                    # Resume after F11: re-acquire foreground and hold LMB again.
+                    self._focus_game()
+                    self.mouse_down(px, py)
+                if i and i % 36 == 0:
+                    # Some overlays return focus to a system window; restore it
+                    # without releasing the held attack button.
+                    self._focus_game()
+                # Rhythm validated in the live level-10 异人经验 fight: held LMB
+                # chains the five-hit combo while skills and assists fire as ready.
+                if i % 10 == 0:
+                    self.send_key("q", down_time=0.06)
+                if i % 10 in (3, 6):
+                    self.send_key("q", down_time=0.06)
+                if i % 15 == 2:
+                    self.send_key("e", down_time=0.06)
+                if i % 15 in (5, 9):
+                    self.send_key("e", down_time=0.06)
+                if i % 8 == 0:
+                    self.send_key("r", down_time=0.06)
+                if i % 20 == 7:
+                    self.send_key("c", down_time=0.06)
+                if i % 12 == 0:
+                    self.send_key("1", down_time=0.06)
+                if i % 12 == 5:
+                    self.send_key("2", down_time=0.06)
+                i += 1
+                self.sleep(0.045)
+                if i % 6 == 0:
+                    status_boxes = self.ocr(x=0.0, y=0.0, to_x=0.46, to_y=0.36) or []
+                    text = self._join(status_boxes)
+                    if "挑战成功" in text:
+                        result = "success"
+                        break
+                    if "挑战失败" in text:
+                        result = "failure"
+                        break
+                    if "显示设置" in text or ("退出战斗" in text and "当前波次" not in text):
+                        # The ESC settings overlay pauses battle. Release the
+                        # held attack, wait 2s, press ESC to resume, re-hold.
+                        self.log_info("战斗中检测到 ESC 设置界面：等待2秒后按 ESC 继续战斗")
+                        self.mouse_up()
+                        self.sleep(2.0)
+                        self._focus_game()
+                        self.send_key("esc", down_time=0.08)
+                        self.sleep(1.0)
+                        self._focus_game()
+                        self.mouse_down(px, py)
+                        continue
+                    m = re.search(r"当前波次\s*(\d+)\s*/\s*(\d+)", text)
+                    if m and m.group(0) != last_wave:
+                        last_wave = m.group(0)
+                        self.log_info(f"战斗进度: {last_wave}")
+        except HeroCultivationStopped:
+            result = "stopped"
+        finally:
+            self.mouse_up()
+        self._last_battle_result = result
+        elapsed = time.monotonic() - started - self._paused_seconds()
+        self.log_info(f"战斗结果: {result or 'timeout'}（活跃用时 {elapsed:.1f}s）")
+        return result
+
+    @staticmethod
+    def _can_afford(chosen, stamina, tickets):
+        if stamina is None or stamina < chosen["action_cost"]:
+            return False
+        if chosen["ticket_cost"] > 0 and (tickets is None or tickets < chosen["ticket_cost"]):
+            return False
+        return True
+
+    def _wait_for_battle_hud(self, context="出战", timeout=50.0):
+        """Wait until loading has ended and the in-battle HUD is visible."""
+        started = time.monotonic()
+        last_text = ""
+        while True:
+            self._check_stop()
+            if time.monotonic() - started - self._paused_seconds() >= timeout:
+                break
+            boxes = self._boxes()
+            sc = self._scene(boxes)
+            if sc == "battle":
+                return True
+            if sc == "battle_result":
+                last_text = self._join(boxes)
+            else:
+                last_text = self._join(boxes)
+            self.sleep(0.8)
+        raise RuntimeError(f"{context}后未进入战斗，OCR: {last_text[:220]}")
+
+    def _combat_until_settlement(self, target):
+        """Run combat from an active HUD until settlement; leave success page open."""
+        self._check_stop()
+        result = self._combat_loop()
+        if result is None:
+            self._safe_screenshot("cultivation_battle_timeout")
+            raise RuntimeError(f"{target} 战斗超时，未识别到挑战成功/失败")
+        if result == "stopped":
+            self._safe_screenshot("cultivation_stopped_by_hotkey")
+            raise HeroCultivationStopped("F12 用户停止运行")
+        self.sleep(1.2)
+        if result == "success":
+            self._safe_screenshot("after_cultivation_win")
+            return result
+        self._safe_screenshot("cultivation_battle_failed")
+        self.log_info(f"{target}: 挑战失败，点退出结束本次")
+        self._tap(2260, 1310, wait=2.0)
+        raise RuntimeError(f"{target} 挑战失败（阵容/等级不足；失败未扣除资源，本次已停止）")
+
+    def _deploy_and_fight(self, target):
+        self._tap(2265, 1310, wait=0.0)
+        self._wait_for_battle_hud("点击出战")
+        return self._combat_until_settlement(target)
+
+    def _again_starts_battle(self, target, timeout=50.0):
+        """Click settlement 左下角『再次挑战』 and wait for a new battle HUD.
+
+        Returns True when a fresh battle actually started. If the click did
+        not leave settlement (for example an insufficient-resource toast),
+        returns False so the caller can exit and recompute the multiplier.
+        """
+        boxes = self._boxes()
+        again = [b for b in boxes if "再次挑战" in _norm(getattr(b, "name", ""))]
+        if not again:
+            self.log_warning("结算页未识别到『再次挑战』按钮")
+            return False
+        self.log_info("结算页: 仍有可用资源，点击『再次挑战』继续")
+        self._tap_box(again[0], wait=0.0)
+        started = time.monotonic()
+        last = ""
+        while True:
+            self._check_stop()
+            elapsed = time.monotonic() - started - self._paused_seconds()
+            if elapsed >= timeout:
+                break
+            boxes = self._boxes()
+            sc = self._scene(boxes)
+            last = self._join(boxes)
+            if sc == "battle":
+                self.log_info("再次挑战: 已进入下一场战斗")
+                return True
+            if sc in ("multiplier_dialog", "formation", "roster", "hub"):
+                self.log_warning(f"再次挑战后出现其他界面[{sc}]，退出结算重新进入流程")
+                return False
+            # Still on the same settlement after a short grace period means
+            # the click was rejected (e.g. a transient '不足' toast).
+            if sc == "battle_result" and elapsed > 3.2:
+                self.log_warning(f"点击再次挑战后仍停留结算: {last[:180]}")
+                return False
+            self.sleep(0.7)
+        self.log_warning(f"再次挑战等待新战斗超时: {last[:180]}")
+        return False
+
+    def _fight_one(self, target, main, assists, difficulty, chosen, max_more):
+        """Configure team once, then keep using 再次挑战 for consecutive fights.
+
+        Returns number of consecutive victories completed in this group.
+        """
+        self._tap(2260, 1310, wait=2.5)
+        boxes = self._wait_text(
+            lambda _b, t: "阵容编辑" in t and "快捷编队" in t,
+            timeout=12,
+            desc="阵容编辑",
+        )
+        if self._formation_ready_matching(boxes, main, assists):
+            self.log_info(
+                f"角色选择界面已满且与配置一致（主战{main}+援助{assists}），跳过快捷编队直接出战"
+            )
+        else:
+            self.log_info("角色位为空或与配置不一致，打开快捷编队重选")
+            self._tap(1930, 1310, wait=1.8)
+            boxes = self._wait_text(
+                lambda _b, t: "选择异人" in t and "异人详情" in t,
+                timeout=8,
+                desc="选择异人（快捷编队）",
+            )
+            # Confirm the roster page belongs to the selected target card.
+            if _norm(target) not in _norm(self._join(self._boxes())):
+                # OCR may split at middle dot; retry once with a short settle.
+                self.sleep(0.6)
+                boxes = self._boxes()
+            self._configure_team(main, assists)
+            boxes = self._wait_text(
+                lambda b, _t: self._scene(b) == "formation",
+                timeout=8,
+                desc="确认编队后的阵容编辑页",
+            )
+        text_norm = _norm(self._join(boxes))
+        main_base = _norm(main).split("（", 1)[0]
+        if main_base not in text_norm:
+            raise RuntimeError(f"编队确认后主战位未识别到 {main}；OCR: {text_norm[:200]}")
+        self.log_info(
+            f"{target}: 已确认阵容 主战={main} 援助={assists}，准备出战 "
+            f"(难度{difficulty}/奖励x{chosen['multiplier']})"
+        )
+        result = self._deploy_and_fight(target)
+        wins = 1 if result == "success" else 0
+        while result == "success" and wins < max_more:
+            stamina, tickets, raw = self._read_resources()
+            if stamina is None:
+                self.log_warning(f"结算页行动力识别失败，退出结算: {raw[:120]}")
+                break
+            if not self._can_afford(chosen, stamina, tickets):
+                self.log_info(
+                    f"结算资源: 行动力{stamina}、行动特许{tickets}；不足以按 "
+                    f"x{chosen['multiplier']}续战（需{chosen['action_cost']}行动力、"
+                    f"{chosen['ticket_cost']}特许），将退出后重新按最高可用倍数进入"
+                )
+                break
+            if not self._again_starts_battle(target):
+                break
+            result = self._combat_until_settlement(target)
+            if result == "success":
+                wins += 1
+        self.log_info(f"{target}: 本组连续挑战成功 {wins} 场（奖励x{chosen['multiplier']}）")
+        self._tap(2260, 1310, wait=2.0)
+        self._dismiss_post_battle_notices()
+        return wins
+
+    # --------------------------------------------------------------------- run
+    def reset_to_start(self):
+        self._enable_keep_on_top()
+        self._start_hotkeys()
+        try:
+            self._recover_to_hub()
+        except Exception:
+            self._stop_hotkeys()
+            raise
+        return True
+
+    def verify_start_state(self):
+        return self._scene() == "hub"
+
+    def run(self):
+        self._enable_keep_on_top()
+        self._start_hotkeys()
+        try:
+            return self._run_pipeline()
+        except HeroCultivationStopped:
+            self.log_info("F12: 用户停止本次脚本；正在松开按键、退出未完成战斗并回到大厅，GUI保持打开…")
+            try:
+                self._recover_to_hub()
+                self.log_info("F12: 已安全停止，游戏已回到大厅")
+            except Exception as e:
+                self.log_warning(f"F12: 自动收尾未完全成功，但输入已停止: {e}")
+            self.info_set("停止", "F12 用户手动停止")
+            return True
+        finally:
+            self._stop_hotkeys()
+
+    def on_destroy(self):
+        self._stop_hotkeys()
+
+    def _run_pipeline(self):
+        main, assists = self._team_settings()
+        targets = self._target_settings()
+        max_runs = self._max_runs()
+        self.log_info(
+            f"修身之路配置: 主战={main} 援助={assists} 目标={targets} "
+            f"上限={max_runs if max_runs else '不限（打到行动力耗尽）'}场"
+        )
+        self._enter_cultivation_from_hub()
+        total = 0
+        history = []
+        while max_runs == 0 or total < max_runs:
+            progressed = False
+            for target in targets:
+                if max_runs > 0 and total >= max_runs:
+                    break
+                self._open_target_card(target)
+                difficulty = self._select_difficulty()
+                stamina, tickets, raw = self._read_resources()
+                if stamina is None:
+                    raise RuntimeError(f"顶部行动力识别失败；OCR: {raw[:160]}")
+                if stamina <= 0:
+                    self.log_info(
+                        f"行动力已耗尽（{stamina}），跳过 {target}；行动特许={tickets}"
+                    )
+                    continue
+                # 行动特许只限制倍数：没有特许时界面 max 会回到 x1，自动
+                # 逐场消耗剩余行动力，而不是跳过该副本。
+                chosen = self._set_max_multiplier(category_for_target(target), stamina, tickets)
+                if chosen is None:
+                    continue
+                remaining_budget = (max_runs - total) if max_runs > 0 else 10 ** 9
+                wins = self._fight_one(
+                    target, main, assists, difficulty, chosen, remaining_budget
+                )
+                if wins <= 0:
+                    raise RuntimeError(f"{target} 挑战结果异常: 未完成任何胜利场次")
+                total += wins
+                progressed = True
+                record = (
+                    f"{target}:难度{difficulty}/奖励x{chosen['multiplier']}×{wins}场"
+                    f"(行动力-{chosen['action_cost']}"
+                    + (f",行动特许-{chosen['ticket_cost']}" if chosen["ticket_cost"] > 0 else "")
+                    + "每场)"
+                )
+                history.append(record)
+                self.info_set("最近挑战", record)
+                self.info_set("成功场次", total)
+                self.log_info(f"已完成第{total}场: {record}")
+            if not progressed:
+                break
+        summary = "；".join(history) if history else "无可支付资源的挑战，已跳过"
+        self.log_info(f"修身之路结束: 成功{total}场；{summary}")
+        self.info_set("修身之路汇总", summary)
+        return True

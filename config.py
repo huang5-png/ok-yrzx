@@ -10,7 +10,7 @@ GAME_PATH = GAME_DIR / GAME_EXE
 GAME_CLASS = "UnityWndClass"
 
 config = {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "gui_title": "ok-yrzx · 异人之下日常助手",
     "game_name": "异人之下",
     "gui_icon": str(ROOT / "icons" / "icon.png"),
@@ -53,6 +53,7 @@ config = {
     },
     "onetime_tasks": [
         ["tasks.daily_routine", "DailyRoutineTask"],
+        ["tasks.hero_cultivation", "HeroCultivationTask"],
         ["tasks.claim_mail", "ClaimMailTask"],
         ["tasks.event_signin", "EventSigninTask"],
         ["tasks.daily_tasks", "DailyTasksTask"],

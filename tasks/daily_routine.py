@@ -1,16 +1,17 @@
-"""异人之下日常（一键）：进入游戏 → 领取邮件 → 活动签到 → 日常任务领奖。"""
+"""异人之下日常（一键）：进入游戏 → 邮件 → 活动签到 → 日常领奖 → 修身之路。"""
 from tasks.common import YirenTask
 from tasks.enter_game import EnterGameTask
 from tasks.claim_mail import ClaimMailTask
 from tasks.event_signin import EventSigninTask
 from tasks.daily_tasks import DailyTasksTask
+from tasks.hero_cultivation import HeroCultivationTask
 
 
 class DailyRoutineTask(YirenTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "异人之下日常（一键）"
-        self.description = "进入游戏 → 邮件一键领取 → 活动签到 → 日常任务领奖"
+        self.description = "进入游戏 → 邮件一键领取 → 活动签到 → 日常任务领奖 → 修身之路PvE自动战斗"
 
     def reset_to_start(self):
         self.sleep(0.2)
@@ -25,6 +26,7 @@ class DailyRoutineTask(YirenTask):
             ("领取邮件", ClaimMailTask),
             ("活动签到", EventSigninTask),
             ("日常任务领奖", DailyTasksTask),
+            ("修身之路", HeroCultivationTask),
         ]
         results = {}
         for label, cls in steps:
