@@ -10,7 +10,7 @@ GAME_PATH = GAME_DIR / GAME_EXE
 GAME_CLASS = "UnityWndClass"
 
 config = {
-    "version": "0.2.0",
+    "version": "0.2.1",
     "gui_title": "ok-yrzx · 异人之下日常助手",
     "game_name": "异人之下",
     "gui_icon": str(ROOT / "icons" / "icon.png"),
@@ -23,8 +23,8 @@ config = {
         "exe": [GAME_EXE],
         "title": "异人之下",
         "hwnd_class": GAME_CLASS,
-        # 先试 WGC（对 Unity 游戏兼容好），失败再退回 BitBlt 系列
-        "capture_method": ["BitBlt_RenderFull", "WGC", "BitBlt", "DXGI"],
+        # 实测 WGC 比 BitBlt_RenderFull 抓帧快约 3.8 倍；WGC 启动失败会自动回退
+        "capture_method": ["WGC", "BitBlt_RenderFull", "BitBlt", "DXGI"],
         # 优先前台真实输入，PostMessage 类作为备选
         "interaction": [
             "Pynput",

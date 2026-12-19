@@ -90,7 +90,7 @@ F:\ok-yrzx\.venv\Scripts\pythonw.exe F:\ok-yrzx\start_gui.py
 
 ### 窗口/后台输入
 
-- 截图始终是 `BitBlt_RenderFull`，窗口被别的程序遮挡也能抓到 2560×1440 画面（前提：游戏窗口存在且未最小化）。
+- 截图优先 `WGC`（Windows Graphics Capture），启动首帧不可用会自动回退 `BitBlt_RenderFull`→`BitBlt`→`DXGI`。2026-12-19 在当前 Windows build 26300 + ok-script 3.0.28 上重测：WGC 当前可用，2560×1440 40/40帧成功、中位17.01ms；原 `BitBlt_RenderFull` 40/40成功、中位64.22ms，WGC 抓帧约快3.6–3.8倍。WGC 小任务实测（大厅→点日常任务→ESC回大厅，无副本消耗）画面/OCR/输入均正常；遮挡/最小化未作为稳定性保证，最小化时仍不要依赖截图。
 - 输入后端是 `Pynput`（真实键鼠事件），实际会占用鼠标/键盘；任务启动/恢复时启用 ok-script 自带的 `interaction.keep_on_top = True`：当游戏不在前台但窗口未最小化时，下一次输入会自动 `bring_to_front` 把游戏置前（最多每 0.5 秒一次）再发送。这是“自动重新置前”，不是 ok-ww 那种不影响用户鼠标键盘的纯后台输入。
 - **纯后台实测（否）**：参考 `F:\ok-ww` 的公开说明与 ok-script 源码，ok-ww 的后台模式用 `PostMessageInteraction`。本机用该后端发消息时系统光标不动（前后均 2318,1281），但连续两次后台点击切换的是**真实光标当前悬停的「挑战」页签**（开→关），发送的任意坐标没有按窗口客户区命中；说明本游戏不按消息里的 lParam 坐标做 UI 点击。`PostMessage` 在当前《异人之下》不能实现全流程纯后台键鼠，因此运行任务时仍要用真实前台输入并占用指针键盘。若未来官方支持或换用 Windows 子会话隔离，再另测。
 
@@ -124,8 +124,8 @@ F:\ok-yrzx\.venv\Scripts\pythonw.exe F:\ok-yrzx\start_gui.py
 ## 已实测（2026-12-18 晚 ~ 12-19 凌晨）
 
 - [x] 环境：Python 3.12.13 + ok-script 3.0.28 + extras `[default,qt,ocr]` + `opencv-python-headless` + `onnxruntime`；OCR(onxxocr ppocrv6 small) 加载正常。
-- [x] 捕获：`BitBlt_RenderFull`（2560×1440），窗口被遮挡也不影响（在管理员 + 置前后抓到干净画面）。
-- [x] 输入：`Pynput`（需管理员）。`WGC` 捕获在本机不可用；`PyDirect`/`ForegroundPostMessage`/`Pynput` 均要求管理员；`PostMessage` 无管理员但未用于实际点击。
+- [x] 捕获：2026-12-18 旧结论是 `BitBlt_RenderFull`（2560×1440），当时记录 WGC 不可用；**2026-12-19 12:11 复测已推翻该旧结论**：当前安装 WGC `connected=True`，首帧有效、40帧基准无失败，抓帧中位17.01ms vs BitBlt_RenderFull 64.22ms，因此配置已改为 WGC 优先并保留 BitBlt 回退。
+- [x] 输入：`Pynput`（需管理员，真实前台键鼠，启用 keep_on_top 自动置前）。`PostMessage` 纯后台在本游戏实测无效（点击按真实光标命中，不按消息坐标）。
 - [x] 直接运行 `YiRenZhiXia.exe` 不可行：Player.log 报 `RailNeedRestartAppForCheckingEnvironment return true!` 后退出，必须经 WeGame 启动。
 - [x] WeGame 启动：最大化置前 → 右下角橙黄色「启动」按钮（物理坐标约 2348,1347，按颜色动态定位）→ 第一次点击可能只弹协议清单，自动重点最多 5 次 → 等 Unity 窗口 2560×1440 可见。
 - [x] `EnterGameTask`：从标题页 OCR 点「开始游戏」(2357,1293) → 过场 OCR「跳过」(184,1359) → 进入主界面，约 14 秒。
