@@ -33,6 +33,10 @@ class DailyRoutineTask(YirenTask):
         return self._scene() in ("title", "hub")
 
     def run(self):
+        self._enable_keep_on_top()
+        # 一条龙开始若已在大厅，先把右下角切磋模式切到冒险模式。
+        if self._scene() == "hub":
+            self.ensure_adventure_mode()
         results = {}
         for label, cls in DAILY_STEPS:
             try:

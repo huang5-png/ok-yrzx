@@ -18,10 +18,12 @@ class EnterGameTask(YirenTask):
         return self._scene() in ("title", "hub")
 
     def run(self):
+        self._enable_keep_on_top()
         boxes = self._boxes()
         sc = self._scene(boxes)
         self.log_info(f"进入游戏: 起始画面[{sc}]")
         if sc == "hub":
+            self.ensure_adventure_mode(boxes)
             self.log_info("已经在游戏主界面")
             return True
         if sc in ("activity", "function", "mail", "tasks", "settings"):
@@ -41,6 +43,7 @@ class EnterGameTask(YirenTask):
             t = self._join(boxes)
             sc = self._scene(boxes)
             if sc == "hub":
+                self.ensure_adventure_mode(boxes)
                 self.log_info("已进入游戏主界面")
                 return True
             if sc == "title":

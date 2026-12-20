@@ -11,9 +11,17 @@ from ok.feature.FeatureSet import adjust_coordinates
 from ok.task.task import BaseTask
 
 DESIGN_W, DESIGN_H = 2560, 1440
+# Pynput/ok-script 默认按压仅 10–20ms，部分机器/低帧率下“光标已移上去但点击被漏掉”。
+# 统一提高到 80ms，给游戏输入轮询留足按下帧。
+CLICK_DOWN_TIME = 0.08
 
 HUB_MARKERS = ("启程", "日常任务", "仓库", "冒险等级")
 YANWU_CARDS = tuple(f"{e}行研武" for e in ("金", "木", "水", "火", "土"))
+
+# 大厅右下角模式开关（2560x1440 设计坐标）。右侧「切磋」金色高亮=切磋模式；
+# 左侧「冒险」金色高亮且主按钮为「启程」=冒险模式。切磋模式主按钮为「对决」。
+HUB_DUEL_LABEL_DESIGN_BOX = (2370, 1120, 180, 100)
+HUB_TOGGLE_ORB_DESIGN = (2322, 1171)
 
 
 def frame_size(width=None, height=None):
@@ -50,6 +58,156 @@ def uniform_scale(width=None, height=None):
     """Uniform scale factor used by ok-script for boxes and template crops."""
     w, h = frame_size(width, height)
     return min(w / DESIGN_W, h / DESIGN_H)
+
+
+def _compact_name(box):
+    return "".join(str(getattr(box, "name", "") or "").split())
+
+
+def _bottom_right_boxes(boxes, width, height):
+    return [
+        b for b in boxes
+        if b.x + getattr(b, "width", 0) / 2 >= width * 0.75
+        and b.y + getattr(b, "height", 0) / 2 >= height * 0.72
+    ]
+
+
+def _mode_from_label_color(frame, x, y, bw, bh):
+    """Classify by warm/gold vs gray-white bright pixels in a label crop."""
+    if frame is None:
+        return None
+    try:
+        import numpy as np
+
+        frame_h, frame_w = frame.shape[:2]
+        x1 = max(0, min(frame_w, int(round(x))))
+        y1 = max(0, min(frame_h, int(round(y))))
+        x2 = max(0, min(frame_w, int(round(x + bw))))
+        y2 = max(0, min(frame_h, int(round(y + bh))))
+        roi = frame[y1:y2, x1:x2, :3]
+        if roi.size == 0:
+            return None
+        blue = roi[..., 0].astype(np.float32)
+        green = roi[..., 1].astype(np.float32)
+        red = roi[..., 2].astype(np.float32)
+        bright = (red + green + blue) / 3 > 90
+        if int(bright.sum()) < 12:
+            return None
+        warm_ratio = float(((red - blue)[bright] > 30).mean())
+    except Exception:
+        return None
+    if warm_ratio >= 0.55:
+        return "duel"
+    if warm_ratio <= 0.15:
+        return "adventure"
+    return None
+
+
+def hub_mode_from_boxes(boxes, frame=None, width=DESIGN_W, height=DESIGN_H):
+    """Return ``'duel'`` / ``'adventure'`` / ``None`` for the hub bottom-right mode.
+
+    OCR button text is the primary signal (对决/对决新 vs 启程). When OCR misses
+    the button, the 「切磋」 label's gold (duel) vs gray-white (adventure) pixels
+    decide; the fixed right-label crop keeps this working even if OCR misses
+    the label itself.
+    """
+    region = _bottom_right_boxes(boxes, width, height)
+    names = [_compact_name(b) for b in region]
+    if any("启程" in name for name in names):
+        return "adventure"
+    if any("对决" in name for name in names):
+        return "duel"
+    if frame is None:
+        return None
+    label = next(
+        (
+            b for b in region
+            if "切磋" in _compact_name(b)
+            and b.x + b.width / 2 >= width * 0.80
+            and height * 0.70 <= b.y + b.height / 2 <= height * 0.88
+        ),
+        None,
+    )
+    if label is not None:
+        mode = _mode_from_label_color(frame, label.x, label.y, label.width, label.height)
+        if mode is not None:
+            return mode
+    x, y, bw, bh = scale_design_box(*HUB_DUEL_LABEL_DESIGN_BOX, width, height)
+    return _mode_from_label_color(frame, x, y, bw, bh)
+
+
+def hub_toggle_click_targets(boxes, width=DESIGN_W, height=DESIGN_H):
+    """Ordered pixel click targets for switching hub mode from 切磋 to 冒险.
+
+    First the inactive left 「冒险」 label, then the yin-yang toggle center
+    computed from the two labels (or a design fallback), finally the active
+    「切磋」 label in case the game only handles label clicks.
+    """
+    region = _bottom_right_boxes(boxes, width, height)
+    adv_candidates = []
+    duel_candidates = []
+    for b in region:
+        name = _compact_name(b)
+        cy = b.y + getattr(b, "height", 0) / 2
+        if not (height * 0.72 <= cy <= height * 0.88):
+            continue
+        # Exact label only: the hub can also show a tooltip such as
+        # 「冒险历程进行中」 above the toggle, which must never become a click target.
+        if name in ("冒险", "冒", "险"):
+            adv_candidates.append(b)
+        elif name == "切磋":
+            duel_candidates.append(b)
+    duel_label = max(duel_candidates, key=lambda b: b.x, default=None)
+    adv_label = None
+    if adv_candidates:
+        if duel_label is not None:
+            duel_cy = duel_label.y + duel_label.height / 2
+            row_tolerance = max(height * 0.04, duel_label.height * 1.2)
+            same_row = [
+                b for b in adv_candidates
+                if b.x + b.width <= duel_label.x
+                and abs((b.y + b.height / 2) - duel_cy) <= row_tolerance
+            ]
+            if same_row:
+                adv_label = max(same_row, key=lambda b: b.x + b.width)
+        else:
+            # No 切磋 label recognized: prefer the rightmost short label on the left
+            # side of the toggle area (e.g. OCR only saw 险/冒).
+            short = [b for b in adv_candidates if b.width <= width * 0.06]
+            if short:
+                adv_label = max(short, key=lambda b: b.x)
+    targets = []
+    if adv_label is not None:
+        targets.append((
+            "『冒险』选项",
+            (
+                int(round(adv_label.x + adv_label.width / 2)),
+                int(round(adv_label.y + adv_label.height / 2)),
+            ),
+        ))
+    orb_px = None
+    if adv_label is not None and duel_label is not None and duel_label.x >= adv_label.x + adv_label.width:
+        orb_px = (
+            int(round((adv_label.x + adv_label.width + duel_label.x) / 2)),
+            int(round((adv_label.y + adv_label.height / 2 + duel_label.y + duel_label.height / 2) / 2)),
+        )
+    elif duel_label is not None:
+        scale = uniform_scale(width, height)
+        orb_px = (
+            int(round(duel_label.x + duel_label.width / 2 - 119 * scale)),
+            int(round(duel_label.y + duel_label.height / 2)),
+        )
+    if orb_px is None:
+        orb_px = scale_design_point(*HUB_TOGGLE_ORB_DESIGN, width, height)
+    targets.append(("阴阳切换按钮", orb_px))
+    if duel_label is not None:
+        active = (
+            int(round(duel_label.x + duel_label.width / 2)),
+            int(round(duel_label.y + duel_label.height / 2)),
+        )
+        if active not in (t[1] for t in targets):
+            targets.append(("『切磋』选项", active))
+    return targets
 
 
 class YirenTask(BaseTask):
@@ -92,20 +250,104 @@ class YirenTask(BaseTask):
         px, py, pw, ph = scale_design_box(x, y, bw, bh, *self._frame_size())
         return Box(px, py, pw, ph, name=name)
 
+    def click(self, x=-1, y=-1, move_back=False, name=None, interval=-1, move=True,
+              down_time=CLICK_DOWN_TIME, after_sleep=0, key="left", hcenter=False, vcenter=False):
+        """Use a human-detectable press duration instead of ok-script's 10–20ms default."""
+        return super().click(
+            x, y, move_back=move_back, name=name, interval=interval, move=move,
+            down_time=max(CLICK_DOWN_TIME, down_time), after_sleep=after_sleep,
+            key=key, hcenter=hcenter, vcenter=vcenter,
+        )
+
+    def _enable_keep_on_top(self):
+        """Allow Pynput to auto-raise the game window before any input."""
+        try:
+            interaction = self.executor.device_manager.interaction
+            if hasattr(interaction, "keep_on_top") and not interaction.keep_on_top:
+                interaction.keep_on_top = True
+                self.log_info("输入模式: Pynput keep_on_top 已启用（窗口不在前台时自动置前再输入）")
+        except Exception as e:
+            self.log_info(f"启用 keep_on_top 跳过: {e}")
+
+    def _focus_game(self):
+        """Bring the game to foreground before real mouse input."""
+        try:
+            self.ensure_in_front()
+        except Exception as e:
+            log = getattr(self, "log_info", None)
+            if log:
+                log(f"ensure_in_front skipped: {e}")
+
     def _tap(self, x, y, wait=0.8):
+        self._focus_game()
         px, py = self._px(x, y)
-        self.click(px, py)
+        self.click(px, py, down_time=CLICK_DOWN_TIME)
         if wait:
             self.sleep(wait)
 
     def _scroll(self, x, y, count):
         """Scroll at a design-space point (e.g. carousels / lists)."""
+        self._focus_game()
         px, py = self._px(x, y)
         self.scroll(px, py, count)
 
+    def hub_mode(self, boxes=None, frame=None):
+        """Return current hub mode ('adventure'/'duel') from bottom-right controls."""
+        boxes = self._boxes() if boxes is None else boxes
+        if frame is None:
+            frame = getattr(self, "frame", None)
+        w, h = self._frame_size()
+        return hub_mode_from_boxes(boxes, frame=frame, width=w, height=h)
+
+    def ensure_adventure_mode(self, boxes=None, attempts=3, wait=1.5):
+        """On hub, switch bottom-right mode 切磋 → 冒险 by one click and verify.
+
+        Returns True when already/now in adventure mode, False when the mode
+        cannot be recognized. Raises when duel mode persists after all click
+        attempts so callers never continue into PvP by accident.
+        """
+        boxes = self._boxes() if boxes is None else boxes
+        w, h = self._frame_size()
+        clicked = False
+        for attempt in range(max(1, attempts)):
+            frame = getattr(self, "frame", None)
+            mode = hub_mode_from_boxes(boxes, frame=frame, width=w, height=h)
+            if mode == "adventure":
+                if clicked:
+                    self.log_info("大厅模式: 已切换到『冒险』")
+                return True
+            if mode is None:
+                self.log_warning("大厅模式识别失败：右下角未识别到『切磋/对决』或『冒险/启程』")
+                return False
+            targets = hub_toggle_click_targets(boxes, w, h)
+            label, (px, py) = targets[min(attempt, len(targets) - 1)]
+            self.log_info(f"大厅模式: 右下角当前为『切磋』，点击{label}@{px},{py} 切换『冒险』")
+            try:
+                self.ensure_in_front()
+            except Exception as e:
+                self.log_info(f"ensure_in_front skipped: {e}")
+            self.sleep(0.2)
+            self.click(px, py)
+            clicked = True
+            self.sleep(wait)
+            boxes = self._boxes()
+        frame = getattr(self, "frame", None)
+        mode = hub_mode_from_boxes(boxes, frame=frame, width=w, height=h)
+        if mode == "adventure":
+            if clicked:
+                self.log_info("大厅模式: 已切换到『冒险』")
+            return True
+        if mode == "duel":
+            raise RuntimeError(
+                f"大厅右下角仍为『切磋』，点击切换『冒险』失败；OCR: {self._join(boxes)[-200:]}"
+            )
+        self.log_warning("大厅模式: 切换后识别失败")
+        return False
+
     def _tap_box(self, box, wait=0.8):
+        self._focus_game()
         cx, cy = self._center(box)
-        self.click(cx, cy)
+        self.click(cx, cy, down_time=CLICK_DOWN_TIME)
         if wait:
             self.sleep(wait)
 
@@ -163,7 +405,9 @@ class YirenTask(BaseTask):
             return "season_overview"
         # 大厅 OCR 常同时读到左侧「日常任务/今日活跃度」卡片；必须先看
         # 独有的底部「启程」+其他大厅标记，否则会被误判成日常任务页。
-        if "启程" in t and sum(k in t for k in HUB_MARKERS) >= 2:
+        # 冒险模式右下角主按钮为「启程」；切磋模式为「对决」。两种模式都必须
+        # 先判为 hub，否则带「今日活跃度(0/100)」卡片时会被下面的 tasks 规则抢走。
+        if ("启程" in t or "对决" in t) and sum(k in t for k in HUB_MARKERS) >= 2:
             return "hub"
         if "收件箱" in t or ("赠礼记录" in t and "键领取" in t):
             return "mail"
@@ -201,11 +445,13 @@ class YirenTask(BaseTask):
     # ---------- 主界面恢复 ----------
     def ensure_hub(self, attempts=6):
         """通过 ESC 逐级返回主界面；ESC 在大厅本身不发送。"""
+        self._enable_keep_on_top()
         for _ in range(attempts):
             boxes = self._boxes()
             sc = self._scene(boxes)
             if sc == "hub":
-                return boxes
+                self.ensure_adventure_mode(boxes)
+                return self._boxes()
             if sc == "title":
                 raise RuntimeError("当前在标题页，请先执行进入游戏")
             try:
@@ -218,7 +464,8 @@ class YirenTask(BaseTask):
         boxes = self._boxes()
         sc = self._scene(boxes)
         if sc == "hub":
-            return boxes
+            self.ensure_adventure_mode(boxes)
+            return self._boxes()
         raise RuntimeError(f"无法返回主界面，当前画面[{sc}]，OCR: {self._join(boxes)[:160]}")
 
     def _safe_screenshot(self, name):

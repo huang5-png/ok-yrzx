@@ -27,6 +27,10 @@ CATEGORY_CARDS = {
 XIUZHEN_SKILL_TARGETS = tuple(t for cards in CATEGORY_CARDS.values() for t in cards)
 YANWU_CARDS = tuple(f"{e}行研武" for e in ELEMENTS)
 ROAD_CARDS = {"修身之路": XIUZHEN_SKILL_TARGETS, "研武之路": YANWU_CARDS}
+ROAD_OPTIONS = tuple(ROAD_CARDS)
+XIUZHEN_CATEGORIES = tuple(CATEGORY_CARDS)
+YANWU_CATEGORY = "五行研武"
+CATEGORY_LEVEL_KEYS = {category: f"{category}关卡" for category in CATEGORY_CARDS}
 ALL_TARGETS = XIUZHEN_SKILL_TARGETS + YANWU_CARDS
 TARGET_ROAD = {t: "修身之路" for t in XIUZHEN_SKILL_TARGETS}
 TARGET_ROAD.update({t: "研武之路" for t in YANWU_CARDS})
@@ -50,7 +54,6 @@ AVATAR_FEATURES = {
 CHARACTER_NAMES = tuple(AVATAR_FEATURES)
 DEFAULT_MAIN = "冯宝宝"
 DEFAULT_ASSISTS = ["如花（双头蛇）", "张楚岚"]
-DEFAULT_TARGETS = ["异人经验"]
 MULTIPLIER_AUTO = "自动最高可用"
 MULTIPLIER_X1 = "仅 x1"
 MULTIPLIER_POLICIES = (MULTIPLIER_AUTO, MULTIPLIER_X1)
@@ -100,6 +103,30 @@ def road_for_target(target: str) -> str:
     if road is None:
         raise ValueError(f"未知副本目标: {target!r}")
     return road
+
+
+def target_selection_fields(target):
+    """Map one concrete dungeon target to its cascading-dropdown field values.
+
+    Used by legacy-config migration and tests so an old ``挑战目标`` entry lands
+    on the road -> category -> specific level controls without losing meaning.
+    """
+    canonical = canonical_target(target)
+    if canonical is None:
+        raise ValueError(f"未知的挑战目标: {target!r}")
+    road = road_for_target(canonical)
+    if road == "研武之路":
+        return {
+            "挑战道路": road,
+            "研武大类": YANWU_CATEGORY,
+            "研武关卡": canonical,
+        }
+    category = category_for_target(canonical)
+    return {
+        "挑战道路": road,
+        "修身大类": category,
+        CATEGORY_LEVEL_KEYS[category]: canonical,
+    }
 
 
 def parse_multiplier_ocr(text: str):
@@ -160,21 +187,63 @@ class HeroCultivationTask(YirenTask):
         self.default_config = {
             "主战角色": DEFAULT_MAIN,
             "援助角色": list(DEFAULT_ASSISTS),
-            "挑战目标": list(DEFAULT_TARGETS),
+            "挑战道路": ROAD_OPTIONS[0],
+            "修身大类": XIUZHEN_CATEGORIES[0],
+            **{
+                CATEGORY_LEVEL_KEYS[category]: cards[0]
+                for category, cards in CATEGORY_CARDS.items()
+            },
+            "研武大类": YANWU_CATEGORY,
+            "研武关卡": YANWU_CARDS[0],
             "最大挑战次数": 0,
             "奖励倍数策略": MULTIPLIER_AUTO,
         }
         self.config_description = {
             "主战角色": "快捷编队的主战位；支持：冯宝宝、如花（双头蛇）、张楚岚、诸葛青、张楚岚（绛宫雷）、夏禾",
             "援助角色": "勾选要出战的援助角色（最多2名，自动忽略主战角重复项与多余项）",
-            "挑战目标": "勾选要刷的副本（含研武之路五行），按下列顺序循环；修身/研武自动切换，每次取当前资源可支付的最高奖励倍数",
+            "挑战道路": "第一步：选择修身之路或研武之路；下方会自动切换对应的大类和具体关卡下拉框",
+            "修身大类": "第二步（修身之路）：选择基础材料、异人突破、法器突破或异人技能",
+            "基础材料关卡": "第三步（基础材料）：选择异人经验、法器经验、佩玉经验或铜币",
+            "异人突破关卡": "第三步（异人突破）：选择金/木/水/火/土其中一个具体关卡",
+            "法器突破关卡": "第三步（法器突破）：选择金/木/水/火/土其中一个具体关卡",
+            "异人技能关卡": "第三步（异人技能）：选择金/木/水/火/土其中一个具体关卡",
+            "研武大类": "第二步（研武之路）：当前研武之路总览为五行研武，先选大类再选具体行",
+            "研武关卡": "第三步（五行研武）：选择金行研武、木行研武、水行研武、火行研武或土行研武",
             "最大挑战次数": "0=不限制，一直打到行动力耗尽；也可设 1-200 限制本次最多战斗场数",
             "奖励倍数策略": "自动最高可用=按当前资源让游戏最大按钮选最高倍率；仅 x1=始终只选1倍、不调高（修身/研武通用，独立于挑战次数）",
         }
         self.config_type = {
             "主战角色": {"type": "drop_down", "options": list(CHARACTER_NAMES)},
             "援助角色": {"type": "multi_selection", "options": list(CHARACTER_NAMES)},
-            "挑战目标": {"type": "multi_selection", "options": list(ALL_TARGETS)},
+            "挑战道路": {
+                "type": "drop_down",
+                "options": list(ROAD_OPTIONS),
+                "sub_configs": {
+                    "修身之路": ["修身大类"],
+                    "研武之路": ["研武大类"],
+                },
+            },
+            "修身大类": {
+                "type": "drop_down",
+                "options": list(XIUZHEN_CATEGORIES),
+                "sub_configs": {
+                    category: [CATEGORY_LEVEL_KEYS[category]]
+                    for category in CATEGORY_CARDS
+                },
+            },
+            **{
+                CATEGORY_LEVEL_KEYS[category]: {
+                    "type": "drop_down",
+                    "options": list(cards),
+                }
+                for category, cards in CATEGORY_CARDS.items()
+            },
+            "研武大类": {
+                "type": "drop_down",
+                "options": [YANWU_CATEGORY],
+                "sub_configs": {YANWU_CATEGORY: ["研武关卡"]},
+            },
+            "研武关卡": {"type": "drop_down", "options": list(YANWU_CARDS)},
             "最大挑战次数": {"min": 0, "max": 200},
             "奖励倍数策略": {"type": "drop_down", "options": list(MULTIPLIER_POLICIES)},
         }
@@ -186,6 +255,60 @@ class HeroCultivationTask(YirenTask):
         self._hotkey_paused_total = 0.0
         self._hotkey_resume_generation = 0
         self._stop_requested = threading.Event()
+
+    # ------------------------------------------------------- config migration
+    def _read_legacy_targets(self):
+        """Read pre-dropdown ``挑战目标`` before ok-script rewrites the config."""
+        try:
+            from ok.util.config import Config
+            from ok.util.file import get_relative_path, read_json_file
+
+            path = get_relative_path(
+                Config.config_folder, f"{self.__class__.__name__}.json"
+            )
+            raw = read_json_file(path)
+        except Exception as e:
+            self.log_warning(f"读取旧版挑战目标配置失败（忽略迁移）: {e}")
+            return None
+        if not isinstance(raw, dict):
+            return None
+        if "挑战道路" in raw or "挑战目标" not in raw:
+            return None
+        return raw.get("挑战目标")
+
+    def load_config(self):
+        legacy_targets = self._read_legacy_targets()
+        super().load_config()
+        self._migrate_legacy_targets(legacy_targets)
+
+    def _migrate_legacy_targets(self, legacy_targets):
+        if legacy_targets is None:
+            return
+        if isinstance(legacy_targets, str):
+            legacy_targets = [legacy_targets]
+        valid = []
+        for raw in legacy_targets or []:
+            target = canonical_target(raw)
+            if target and target not in valid:
+                valid.append(target)
+        if not valid:
+            self.log_warning(
+                f"旧版挑战目标为空或无法识别，已使用默认关卡: {legacy_targets!r}"
+            )
+            return
+        chosen = valid[0]
+        try:
+            for key, value in target_selection_fields(chosen).items():
+                self.config[key] = value
+        except Exception as e:
+            self.log_warning(f"旧版挑战目标迁移失败（保留默认关卡）: {e}")
+            return
+        if len(valid) > 1:
+            self.log_warning(
+                f"旧版多选挑战目标 {valid} 已迁移为三级下拉单选，仅保留首个: {chosen}"
+            )
+        else:
+            self.log_info(f"旧版挑战目标已迁移为三级下拉: {chosen}")
 
     # ------------------------------------------------------------------ input
     def _start_hotkeys(self):
@@ -290,38 +413,6 @@ class HeroCultivationTask(YirenTask):
         if event is not None and event.is_set():
             raise HeroCultivationStopped("F12 用户停止运行")
 
-    def _enable_keep_on_top(self):
-        """Enable ok-script Pynput's built-in auto-raise for covered/background windows.
-
-        The game is still driven by real input, so it must be visible/non-minimized;
-        when another window takes focus, the next input call re-raises it (at most
-        once per 0.5s). BitBlt_RenderFull capture keeps working while covered.
-        """
-        try:
-            interaction = self.executor.device_manager.interaction
-            if hasattr(interaction, "keep_on_top") and not interaction.keep_on_top:
-                interaction.keep_on_top = True
-                self.log_info("输入模式: Pynput keep_on_top 已启用（窗口不在前台时自动置前再输入）")
-            elif hasattr(interaction, "keep_on_top"):
-                self.log_info("输入模式: Pynput keep_on_top 已开启")
-        except Exception as e:
-            self.log_info(f"启用 keep_on_top 跳过: {e}")
-
-    def _focus_game(self):
-        """Bring the game to foreground; Pynput silently drops background input."""
-        try:
-            self.ensure_in_front()
-        except Exception as e:
-            self.log_info(f"ensure_in_front skipped: {e}")
-
-    def _tap(self, x, y, wait=0.8):
-        self._focus_game()
-        return super()._tap(x, y, wait)
-
-    def _tap_box(self, box, wait=0.8):
-        self._focus_game()
-        return super()._tap_box(box, wait)
-
     # ------------------------------------------------------------------ config
     def _team_settings(self):
         cfg = getattr(self, "config", None) or {}
@@ -347,20 +438,39 @@ class HeroCultivationTask(YirenTask):
         return main, assists
 
     def _target_settings(self):
+        """Return the single dungeon selected by road -> category -> level."""
         cfg = getattr(self, "config", None) or {}
-        raw = cfg.get("挑战目标", DEFAULT_TARGETS)
-        if isinstance(raw, str):
-            raw = re.split(r"[,，\n]", raw)
-        targets = []
-        for item in raw or []:
-            target = canonical_target(item)
-            if not target:
-                raise RuntimeError(f"未知的挑战目标: {item!r}")
-            if target not in targets:
-                targets.append(target)
-        if not targets:
-            raise RuntimeError("未选择任何挑战目标，请先在任务设置里勾选副本")
-        return targets
+        road = cfg.get("挑战道路", ROAD_OPTIONS[0])
+        if road not in ROAD_CARDS:
+            raise RuntimeError(
+                f"挑战道路不受支持: {road!r}；可选 {list(ROAD_OPTIONS)}"
+            )
+        if road == "研武之路":
+            category = cfg.get("研武大类", YANWU_CATEGORY)
+            if category != YANWU_CATEGORY:
+                raise RuntimeError(
+                    f"研武大类不受支持: {category!r}；可选 {[YANWU_CATEGORY]}"
+                )
+            raw = cfg.get("研武关卡", YANWU_CARDS[0])
+            target = canonical_target(raw)
+            if target not in YANWU_CARDS:
+                raise RuntimeError(
+                    f"研武关卡不受支持: {raw!r}；可选 {list(YANWU_CARDS)}"
+                )
+            return [target]
+        category = cfg.get("修身大类", XIUZHEN_CATEGORIES[0])
+        if category not in CATEGORY_CARDS:
+            raise RuntimeError(
+                f"修身大类不受支持: {category!r}；可选 {list(XIUZHEN_CATEGORIES)}"
+            )
+        level_key = CATEGORY_LEVEL_KEYS[category]
+        raw = cfg.get(level_key, CATEGORY_CARDS[category][0])
+        target = canonical_target(raw)
+        if target is None or target not in CATEGORY_CARDS[category]:
+            raise RuntimeError(
+                f"{category}关卡不受支持: {raw!r}；可选 {list(CATEGORY_CARDS[category])}"
+            )
+        return [target]
 
     def _max_runs(self):
         cfg = getattr(self, "config", None) or {}
@@ -461,7 +571,8 @@ class HeroCultivationTask(YirenTask):
             boxes = self._dismiss_post_battle_notices()
             scene = self._scene(boxes)
             if scene == "hub":
-                return boxes
+                self.ensure_adventure_mode(boxes)
+                return self._boxes()
             if scene == "battle":
                 self.log_info("收尾: 检测到未打完的战斗，按 ESC 打开战斗设置")
                 self._focus_game()
@@ -524,7 +635,8 @@ class HeroCultivationTask(YirenTask):
         boxes = self._boxes()
         scene = self._scene(boxes)
         if scene == "hub":
-            return boxes
+            self.ensure_adventure_mode(boxes)
+            return self._boxes()
         raise RuntimeError(f"无法返回主界面，当前画面[{scene}]，OCR: {self._join(boxes)[:180]}")
 
     def _dismiss_post_battle_notices(self, max_clicks=4):

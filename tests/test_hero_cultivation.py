@@ -14,23 +14,30 @@ import numpy as np
 
 from config import config as project_config
 from tasks.common import (
+    CLICK_DOWN_TIME,
     DESIGN_H,
     DESIGN_W,
     YirenTask,
     scale_design_box,
     scale_design_point,
+    hub_mode_from_boxes,
+    hub_toggle_click_targets,
     uniform_scale,
 )
 from tasks.hero_cultivation import (
     ALL_TARGETS,
     AVATAR_FEATURES,
     CATEGORY_CARDS,
+    CATEGORY_LEVEL_KEYS,
     CHARACTER_NAMES,
     HeroCultivationStopped,
     HeroCultivationTask,
     MULTIPLIER_AUTO,
     MULTIPLIER_X1,
     ROAD_CARDS,
+    ROAD_OPTIONS,
+    XIUZHEN_CATEGORIES,
+    YANWU_CATEGORY,
     YANWU_CARDS,
     _norm as norm_label,
     category_for_target,
@@ -39,6 +46,7 @@ from tasks.hero_cultivation import (
     normalize_multiplier_policy,
     parse_multiplier_ocr,
     road_for_target,
+    target_selection_fields,
 )
 from tasks.season_pass import find_season_claim_button, find_season_entry
 
@@ -102,12 +110,27 @@ class TestCultivationLogic(unittest.TestCase):
         fake.click = MagicMock()
         fake.sleep = MagicMock()
         fake.scroll = MagicMock()
+        fake.ensure_in_front = MagicMock()
+        fake.log_info = MagicMock()
         YirenTask._tap(fake, 2300, 1325, wait=0.5)
-        fake.click.assert_called_once_with(1150, 662)
+        fake.click.assert_called_once_with(1150, 662, down_time=CLICK_DOWN_TIME)
         fake.sleep.assert_called_once_with(0.5)
+        fake.ensure_in_front.assert_called_once()
         YirenTask._scroll(fake, 1800, 1280, -20)
         # 1280x720: x=900, y=640.
         fake.scroll.assert_called_once_with(900, 640, -20)
+
+    def test_click_uses_slow_enough_press_duration_by_default(self):
+        from unittest.mock import patch
+        from ok.task.task import BaseTask
+
+        self.assertGreaterEqual(CLICK_DOWN_TIME, 0.08)
+        fake = YirenTask.__new__(YirenTask)
+        with patch.object(BaseTask, "click", MagicMock(return_value=True)) as base_click:
+            self.assertTrue(YirenTask.click(fake, 100, 200))
+            self.assertEqual(base_click.call_args.kwargs["down_time"], CLICK_DOWN_TIME)
+            YirenTask.click(fake, 100, 200, down_time=0.2)
+            self.assertEqual(base_click.call_args.kwargs["down_time"], 0.2)
 
     def test_season_entry_filter_scales_with_frame_dimensions(self):
         # At 1280x720 the decoy would pass the old fixed 2560x1440 thresholds.
@@ -115,6 +138,154 @@ class TestCultivationLogic(unittest.TestCase):
         entry = SimpleNamespace(name="赛季1·风起", x=75, y=152, width=60, height=15)
         found = find_season_entry([decoy, entry], 1280, 720)
         self.assertIs(found, entry)
+
+    def test_hub_mode_detection_uses_button_text_and_gold_color_fallback(self):
+        duel_boxes = [
+            SimpleNamespace(name="冒险", x=2144, y=1149, width=117, height=45),
+            SimpleNamespace(name="切磋", x=2381, y=1149, width=120, height=45),
+            SimpleNamespace(name="对决新", x=2264, y=1305, width=117, height=43),
+        ]
+        adventure_boxes = [
+            SimpleNamespace(name="险", x=2211, y=1154, width=40, height=32),
+            SimpleNamespace(name="切磋", x=2381, y=1146, width=115, height=48),
+            SimpleNamespace(name="启程", x=2275, y=1305, width=82, height=50),
+        ]
+        self.assertEqual(hub_mode_from_boxes(duel_boxes), "duel")
+        self.assertEqual(hub_mode_from_boxes(adventure_boxes), "adventure")
+
+        # OCR drops the primary button: label color decides.
+        label_only = [
+            SimpleNamespace(name="冒险", x=2144, y=1149, width=117, height=45),
+            SimpleNamespace(name="切磋", x=2381, y=1149, width=120, height=45),
+        ]
+        gold_frame = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        gold_frame[1120:1220, 2370:2550] = (60, 170, 220)  # BGR gold
+        white_frame = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        white_frame[1120:1220, 2370:2550] = (200, 200, 200)
+        blank = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        self.assertEqual(hub_mode_from_boxes(label_only, frame=gold_frame), "duel")
+        self.assertEqual(hub_mode_from_boxes(label_only, frame=white_frame), "adventure")
+        self.assertIsNone(hub_mode_from_boxes(label_only, frame=blank))
+
+        # Even if OCR misses 切磋 too, the fixed right-label crop still decides.
+        self.assertEqual(hub_mode_from_boxes([], frame=gold_frame), "duel")
+        self.assertEqual(hub_mode_from_boxes([], frame=white_frame), "adventure")
+
+        targets = hub_toggle_click_targets(duel_boxes, 2560, 1440)
+        self.assertEqual([t[0] for t in targets], ["『冒险』选项", "阴阳切换按钮", "『切磋』选项"])
+        self.assertEqual(targets[0][1], (2202, 1172))
+        self.assertEqual(targets[1][1], (2321, 1172))
+        self.assertEqual(targets[2][1], (2441, 1172))
+
+        # Live tooltip 「冒险历程进行中」 above the toggle must not be mistaken for
+        # the 「冒险」 option; use the real OCR coordinates from the live hub.
+        live_with_tooltip = [
+            SimpleNamespace(name="冒险历程进行中", x=2120, y=1085, width=192, height=35),
+            SimpleNamespace(name="冒险", x=2147, y=1149, width=114, height=45),
+            SimpleNamespace(name="切磋", x=2381, y=1149, width=115, height=45),
+            SimpleNamespace(name="对决新", x=2267, y=1305, width=117, height=42),
+        ]
+        live_targets = hub_toggle_click_targets(live_with_tooltip, 2560, 1440)
+        self.assertEqual([t[0] for t in live_targets],
+                         ["『冒险』选项", "阴阳切换按钮", "『切磋』选项"])
+        self.assertEqual(live_targets[0][1], (2204, 1172))
+        self.assertEqual(live_targets[1][1], (2321, 1172))
+
+    def test_duel_mode_hub_with_activity_card_is_not_misclassified_as_tasks(self):
+        # Live OCR in 切磋模式: main button is 对决, while the daily card can show 今日活跃度.
+        boxes = [
+            SimpleNamespace(name=name)
+            for name in (
+                "日常任务", "今日活跃度(0/100)", "冒险等级微显识能（12级）",
+                "仓库", "异人", "切磋", "冒险", "对决新",
+            )
+        ]
+        self.assertEqual(YirenTask._scene(bare_task(), boxes), "hub")
+
+    def _hub_task(self, boxes_sequence):
+        class FakeTask(YirenTask):
+            @property
+            def width(self):
+                return 2560
+
+            @property
+            def height(self):
+                return 1440
+
+            @property
+            def frame(self):
+                return None
+
+        fake = FakeTask.__new__(FakeTask)
+        fake._boxes = MagicMock(side_effect=list(boxes_sequence))
+        fake.click = MagicMock()
+        fake.sleep = MagicMock()
+        fake.ensure_in_front = MagicMock()
+        fake.log_info = MagicMock()
+        fake.log_warning = MagicMock()
+        return fake
+
+    def test_ensure_adventure_mode_clicks_once_then_verifies(self):
+        duel = [SimpleNamespace(name="对决新", x=2264, y=1305, width=117, height=43),
+                SimpleNamespace(name="冒险", x=2144, y=1149, width=117, height=45),
+                SimpleNamespace(name="切磋", x=2381, y=1149, width=120, height=45)]
+        adventure = [SimpleNamespace(name="启程", x=2275, y=1305, width=82, height=50)]
+        fake = self._hub_task([duel, adventure])
+        self.assertTrue(YirenTask.ensure_adventure_mode(fake))
+        fake.click.assert_called_once_with(2202, 1172)
+        self.assertTrue(any("已切换到『冒险』" in c.args[0] for c in fake.log_info.call_args_list))
+
+        # Already adventure: no click at all.
+        already = self._hub_task([adventure])
+        self.assertTrue(YirenTask.ensure_adventure_mode(already))
+        already.click.assert_not_called()
+
+        # First click didn't take effect: retry with yin-yang toggle center.
+        retry = self._hub_task([duel, duel, adventure])
+        self.assertTrue(YirenTask.ensure_adventure_mode(retry))
+        self.assertEqual([c.args for c in retry.click.call_args_list],
+                         [(2202, 1172), (2321, 1172)])
+
+        # Unknown mode: warn, never blind-click.
+        unknown = self._hub_task([[SimpleNamespace(name="仓库", x=1789, y=1305, width=83, height=48)]])
+        self.assertFalse(YirenTask.ensure_adventure_mode(unknown))
+        unknown.click.assert_not_called()
+        unknown.log_warning.assert_called_once()
+
+        # Still duel after all three targets: fail loudly, never continue into PvP.
+        stuck = self._hub_task([duel, duel, duel, duel])
+        with self.assertRaisesRegex(RuntimeError, "仍为『切磋』"):
+            YirenTask.ensure_adventure_mode(stuck)
+        self.assertEqual([c.args for c in stuck.click.call_args_list],
+                         [(2202, 1172), (2321, 1172), (2441, 1172)])
+
+    def test_enter_game_and_daily_routine_ensure_adventure_mode(self):
+        from unittest.mock import patch
+        from tasks.daily_routine import DailyRoutineTask
+        from tasks.enter_game import EnterGameTask
+
+        enter = SimpleNamespace(
+            _boxes=MagicMock(return_value=[]),
+            _scene=MagicMock(return_value="hub"),
+            _enable_keep_on_top=MagicMock(),
+            ensure_adventure_mode=MagicMock(),
+            log_info=MagicMock(),
+        )
+        self.assertTrue(EnterGameTask.run(enter))
+        enter._enable_keep_on_top.assert_called_once_with()
+        enter.ensure_adventure_mode.assert_called_once_with([])
+
+        daily = SimpleNamespace(
+            _scene=MagicMock(return_value="hub"),
+            _enable_keep_on_top=MagicMock(),
+            ensure_adventure_mode=MagicMock(),
+            get_task_by_class=MagicMock(),
+            log_info=MagicMock(),
+        )
+        with patch("tasks.daily_routine.DAILY_STEPS", ()):
+            self.assertTrue(DailyRoutineTask.run(daily))
+        daily._enable_keep_on_top.assert_called_once_with()
+        daily.ensure_adventure_mode.assert_called_once_with()
 
     def test_catalog_has_all_24_dungeons(self):
         self.assertEqual(len(ALL_TARGETS), 24)
@@ -151,13 +322,95 @@ class TestCultivationLogic(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "援助角色不受支持"):
             bare_task(主战角色="冯宝宝", 援助角色=["不存在"])._team_settings()
 
-    def test_target_config_keeps_priority_deduplicates_and_rejects_unknown(self):
-        task = bare_task(挑战目标=["土行研武", "异人技能·火", "金行研武", "异人经验", "土行研武", "铜币"])
-        self.assertEqual(task._target_settings(), ["土行研武", "异人技能·火", "金行研武", "异人经验", "铜币"])
-        with self.assertRaisesRegex(RuntimeError, "未选择任何挑战目标"):
-            bare_task(挑战目标=[])._target_settings()
-        with self.assertRaisesRegex(RuntimeError, "未知的挑战目标"):
-            bare_task(挑战目标=["不存在"])._target_settings()
+    def test_target_selection_uses_road_category_level_for_all_24_targets(self):
+        self.assertEqual(ROAD_OPTIONS, ("修身之路", "研武之路"))
+        self.assertEqual(XIUZHEN_CATEGORIES, ("基础材料", "异人突破", "法器突破", "异人技能"))
+        self.assertEqual(YANWU_CATEGORY, "五行研武")
+        for target in ALL_TARGETS:
+            with self.subTest(target=target):
+                fields = target_selection_fields(target)
+                self.assertEqual(fields["挑战道路"], road_for_target(target))
+                if road_for_target(target) == "研武之路":
+                    self.assertEqual(fields["研武大类"], YANWU_CATEGORY)
+                    self.assertEqual(fields["研武关卡"], target)
+                else:
+                    category = category_for_target(target)
+                    self.assertEqual(fields["修身大类"], category)
+                    self.assertEqual(fields[CATEGORY_LEVEL_KEYS[category]], target)
+                task = bare_task(**fields)
+                self.assertEqual(task._target_settings(), [target])
+        with self.assertRaisesRegex(ValueError, "未知的挑战目标"):
+            target_selection_fields("不存在")
+
+    def test_target_selection_rejects_invalid_or_cross_category_choices(self):
+        with self.assertRaisesRegex(RuntimeError, "挑战道路不受支持"):
+            bare_task(挑战道路="不存在")._target_settings()
+        with self.assertRaisesRegex(RuntimeError, "修身大类不受支持"):
+            bare_task(挑战道路="修身之路", 修身大类="不存在")._target_settings()
+        with self.assertRaisesRegex(RuntimeError, "基础材料关卡不受支持"):
+            # 异人技能·金 belongs to another category and must not leak through.
+            bare_task(
+                挑战道路="修身之路", 修身大类="基础材料", 基础材料关卡="异人技能·金"
+            )._target_settings()
+        with self.assertRaisesRegex(RuntimeError, "研武大类不受支持"):
+            bare_task(挑战道路="研武之路", 研武大类="不存在")._target_settings()
+        with self.assertRaisesRegex(RuntimeError, "研武关卡不受支持"):
+            bare_task(挑战道路="研武之路", 研武关卡="异人经验")._target_settings()
+
+    def test_legacy_multi_target_config_migrates_to_first_valid_dropdown_target(self):
+        task = bare_task()
+        task._migrate_legacy_targets(["不存在", "土行研武", "异人技能·火"])
+        self.assertEqual(task.config["挑战道路"], "研武之路")
+        self.assertEqual(task.config["研武大类"], YANWU_CATEGORY)
+        self.assertEqual(task.config["研武关卡"], "土行研武")
+        self.assertEqual(task._target_settings(), ["土行研武"])
+        task.log_warning.assert_called_once()
+
+        xiuzhen = bare_task()
+        xiuzhen._migrate_legacy_targets(["法器经验"])
+        self.assertEqual(xiuzhen.config["挑战道路"], "修身之路")
+        self.assertEqual(xiuzhen.config["修身大类"], "基础材料")
+        self.assertEqual(xiuzhen.config["基础材料关卡"], "法器经验")
+        self.assertEqual(xiuzhen._target_settings(), ["法器经验"])
+        xiuzhen.log_info.assert_called_once()
+
+    def test_cascading_dropdown_fields_follow_road_and_category_visibility(self):
+        from ok.core.config_schema import build_config_fields
+
+        prototype = HeroCultivationTask(MagicMock(), None)
+        defaults = prototype.default_config
+        self.assertNotIn("挑战目标", defaults)
+        base_visible = ["主战角色", "援助角色", "挑战道路"]
+        tail_visible = ["最大挑战次数", "奖励倍数策略"]
+
+        for road in ROAD_OPTIONS:
+            choices = (
+                [(category, CATEGORY_LEVEL_KEYS[category], list(cards))
+                 for category, cards in CATEGORY_CARDS.items()]
+                if road == "修身之路"
+                else [(YANWU_CATEGORY, "研武关卡", list(YANWU_CARDS))]
+            )
+            category_key = "修身大类" if road == "修身之路" else "研武大类"
+            for category, level_key, level_options in choices:
+                with self.subTest(road=road, category=category):
+                    cfg = dict(defaults)
+                    cfg["挑战道路"] = road
+                    cfg[category_key] = category
+                    fields = build_config_fields(
+                        cfg,
+                        prototype.config_description,
+                        prototype.config_type,
+                        defaults,
+                    )
+                    visible_keys = [f["key"] for f in fields]
+                    self.assertEqual(
+                        visible_keys,
+                        base_visible + [category_key, level_key] + tail_visible,
+                    )
+                    by_key = {f["key"]: f for f in fields}
+                    self.assertEqual(by_key[category_key]["kind"], "select")
+                    self.assertEqual(by_key[level_key]["kind"], "select")
+                    self.assertEqual(by_key[level_key]["options"], level_options)
 
     def test_max_runs_zero_means_until_stamina_empty_and_limits_are_clamped(self):
         self.assertEqual(bare_task()._max_runs(), 0)
@@ -401,6 +654,13 @@ class TestCultivationRecognition(unittest.TestCase):
                 boxes = self.task._boxes()
                 self.assertEqual(self.task._scene(boxes), "hub", self.task._join(boxes)[:240])
                 self.assertIsNotNone(find_season_entry(boxes, w, h))
+                self.assertEqual(self.task.hub_mode(boxes), "adventure")
+
+                # User-supplied 切磋模式 hub: recognized across all resolutions.
+                self._scaled_image("hub_duel_mode.jpg", w, h)
+                boxes = self.task._boxes()
+                self.assertEqual(self.task._scene(boxes), "hub", self.task._join(boxes)[:240])
+                self.assertEqual(self.task.hub_mode(boxes), "duel", self.task._join(boxes)[-160:])
 
                 # Overview scene uses current-height fractions.
                 self._scaled_image("cultivation_overview.png", w, h)
@@ -467,6 +727,17 @@ class TestCultivationRecognition(unittest.TestCase):
                 self.assertEqual(self.task._scene(boxes), "battle_result")
                 stamina, tickets, raw = self.task._read_resources()
                 self.assertEqual((stamina, tickets), (19, 8), raw)
+
+    def test_hub_mode_recognition_on_real_duel_and_adventure_fixtures(self):
+        for name, expected in (
+            ("hub_duel_mode.jpg", "duel"),
+            ("season_hub_entry.png", "adventure"),
+        ):
+            with self.subTest(fixture=name):
+                self._image(name)
+                boxes = self.task._boxes()
+                self.assertEqual(self.task._scene(boxes), "hub", self.task._join(boxes)[:240])
+                self.assertEqual(self.task.hub_mode(boxes), expected, self.task._join(boxes))
 
     def test_blank_frame_has_no_avatar_or_support_matches(self):
         path = Path(self._res_tempdir.name) / "blank_1280x720.png"
