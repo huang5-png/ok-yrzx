@@ -1,4 +1,4 @@
-"""异人之下日常（一键）：进入游戏 → 邮件 → 修身/研武战斗 → 活动签到 → 日常领奖 → 赛季通行证。"""
+"""异人之下日常（一键）：进入游戏 → 邮件 → 修身/研武/觅宝战斗 → 活动签到 → 日常领奖 → 赛季通行证。"""
 from tasks.common import YirenTask
 from tasks.enter_game import EnterGameTask
 from tasks.claim_mail import ClaimMailTask
@@ -11,7 +11,7 @@ from tasks.hero_cultivation import HeroCultivationTask
 DAILY_STEPS = (
     ("进入游戏", EnterGameTask),
     ("领取邮件", ClaimMailTask),
-    ("修身/研武之路", HeroCultivationTask),
+    ("修身/研武/觅宝之路", HeroCultivationTask),
     # 战斗完成后再领奖，可把刚获得的行动力/活跃度一并纳入领取判断。
     ("活动签到", EventSigninTask),
     ("日常任务领奖", DailyTasksTask),
@@ -23,7 +23,7 @@ class DailyRoutineTask(YirenTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "异人之下日常（一键）"
-        self.description = "进入游戏 → 邮件一键领取 → 修身/研武之路PvE自动战斗 → 活动签到 → 日常任务领奖（含活跃度100奖励与连续弹窗）→ 赛季通行证特辑一键领取 → 返回主界面"
+        self.description = "进入游戏 → 邮件一键领取 → 修身/研武/觅宝之路PvE自动战斗 → 活动签到 → 日常任务领奖（含活跃度100奖励与连续弹窗）→ 赛季通行证特辑一键领取 → 返回主界面"
 
     def reset_to_start(self):
         self.sleep(0.2)

@@ -26,14 +26,17 @@ CATEGORY_CARDS = {
 }
 XIUZHEN_SKILL_TARGETS = tuple(t for cards in CATEGORY_CARDS.values() for t in cards)
 YANWU_CARDS = tuple(f"{e}行研武" for e in ELEMENTS)
-ROAD_CARDS = {"修身之路": XIUZHEN_SKILL_TARGETS, "研武之路": YANWU_CARDS}
+MIBAO_CARDS = ("炼锋与乱神", "蔓刃与震魄", "寒渊与摧元", "赤炎与破窍", "镇岳与蚀脉")
+ROAD_CARDS = {"修身之路": XIUZHEN_SKILL_TARGETS, "研武之路": YANWU_CARDS, "觅宝之路": MIBAO_CARDS}
 ROAD_OPTIONS = tuple(ROAD_CARDS)
 XIUZHEN_CATEGORIES = tuple(CATEGORY_CARDS)
 YANWU_CATEGORY = "五行研武"
+MIBAO_CATEGORY = "五路觅宝"
 CATEGORY_LEVEL_KEYS = {category: f"{category}关卡" for category in CATEGORY_CARDS}
-ALL_TARGETS = XIUZHEN_SKILL_TARGETS + YANWU_CARDS
+ALL_TARGETS = XIUZHEN_SKILL_TARGETS + YANWU_CARDS + MIBAO_CARDS
 TARGET_ROAD = {t: "修身之路" for t in XIUZHEN_SKILL_TARGETS}
 TARGET_ROAD.update({t: "研武之路" for t in YANWU_CARDS})
+TARGET_ROAD.update({t: "觅宝之路" for t in MIBAO_CARDS})
 CATEGORY_TAP = {
     "基础材料": (360, 1320),
     "异人突破": (800, 1320),
@@ -95,6 +98,8 @@ def category_for_target(target: str) -> str:
             return category
     if target in YANWU_CARDS:
         return "研武之路"
+    if target in MIBAO_CARDS:
+        return "觅宝之路"
     raise ValueError(f"未知副本目标: {target!r}")
 
 
@@ -121,6 +126,12 @@ def target_selection_fields(target):
             "研武大类": YANWU_CATEGORY,
             "研武关卡": canonical,
         }
+    if road == "觅宝之路":
+        return {
+            "挑战道路": road,
+            "觅宝大类": MIBAO_CATEGORY,
+            "觅宝关卡": canonical,
+        }
     category = category_for_target(canonical)
     return {
         "挑战道路": road,
@@ -145,13 +156,13 @@ def parse_multiplier_ocr(text: str):
 def estimate_multiplier_cost(road_or_category: str, multiplier: int) -> dict:
     """Fallback cost when OCR misses one numeric field on the multiplier dialog.
 
-    Live 研武之路 values (2560x1440):
+    Live 研武之路 / 觅宝之路 values (2560x1440):
       x1 action3/permits0, x2 6/2, x3 9/3, x4 12/4, x5 15/5.
     修身之路 uses action=1*m and the same permit schedule. The caller always
     prefers OCR-read costs; this formula only fills missing fields.
     """
     value = max(0, int(multiplier))
-    action_base = 3 if road_or_category == "研武之路" else 1
+    action_base = 3 if road_or_category in ("研武之路", "觅宝之路") else 1
     return {
         "multiplier": value,
         "action_cost": action_base * value,
@@ -178,9 +189,9 @@ def normalize_multiplier_policy(raw):
 class HeroCultivationTask(YirenTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = "修身之路/研武之路（自动战斗）"
+        self.name = "修身/研武/觅宝之路（自动战斗）"
         self.description = (
-            "大厅启程→冒险副本→成长→修身之路/研武之路；识别副本卡片、最高未锁难度、"
+            "大厅启程→冒险副本→成长→修身之路/研武之路/觅宝之路；识别副本卡片、最高未锁难度、"
             "最高可用奖励倍数，快捷编队自动战斗，胜利后连续『再次挑战』直到行动力耗尽；"
             "运行中 F11 暂停/继续，F12 停止本次脚本（保留 ok-script GUI/运行时）"
         )
@@ -195,13 +206,15 @@ class HeroCultivationTask(YirenTask):
             },
             "研武大类": YANWU_CATEGORY,
             "研武关卡": YANWU_CARDS[0],
+            "觅宝大类": MIBAO_CATEGORY,
+            "觅宝关卡": MIBAO_CARDS[0],
             "最大挑战次数": 0,
             "奖励倍数策略": MULTIPLIER_AUTO,
         }
         self.config_description = {
             "主战角色": "快捷编队的主战位；支持：冯宝宝、如花（双头蛇）、张楚岚、诸葛青、张楚岚（绛宫雷）、夏禾",
             "援助角色": "勾选要出战的援助角色（最多2名，自动忽略主战角重复项与多余项）",
-            "挑战道路": "第一步：选择修身之路或研武之路；下方会自动切换对应的大类和具体关卡下拉框",
+            "挑战道路": "第一步：选择修身之路、研武之路或觅宝之路；下方会自动切换对应的大类和具体关卡下拉框",
             "修身大类": "第二步（修身之路）：选择基础材料、异人突破、法器突破或异人技能",
             "基础材料关卡": "第三步（基础材料）：选择异人经验、法器经验、佩玉经验或铜币",
             "异人突破关卡": "第三步（异人突破）：选择金/木/水/火/土其中一个具体关卡",
@@ -209,8 +222,10 @@ class HeroCultivationTask(YirenTask):
             "异人技能关卡": "第三步（异人技能）：选择金/木/水/火/土其中一个具体关卡",
             "研武大类": "第二步（研武之路）：当前研武之路总览为五行研武，先选大类再选具体行",
             "研武关卡": "第三步（五行研武）：选择金行研武、木行研武、水行研武、火行研武或土行研武",
+            "觅宝大类": "第二步（觅宝之路）：当前觅宝之路总览为五路觅宝，先选大类再选具体关卡",
+            "觅宝关卡": "第三步（五路觅宝）：选择炼锋与乱神、蔓刃与震魄、寒渊与摧元、赤炎与破窍或镇岳与蚀脉",
             "最大挑战次数": "0=不限制，一直打到行动力耗尽；也可设 1-200 限制本次最多战斗场数",
-            "奖励倍数策略": "自动最高可用=按当前资源让游戏最大按钮选最高倍率；仅 x1=始终只选1倍、不调高（修身/研武通用，独立于挑战次数）",
+            "奖励倍数策略": "自动最高可用=按当前资源让游戏最大按钮选最高倍率；仅 x1=始终只选1倍、不调高（修身/研武/觅宝通用，独立于挑战次数）",
         }
         self.config_type = {
             "主战角色": {"type": "drop_down", "options": list(CHARACTER_NAMES)},
@@ -221,6 +236,7 @@ class HeroCultivationTask(YirenTask):
                 "sub_configs": {
                     "修身之路": ["修身大类"],
                     "研武之路": ["研武大类"],
+                    "觅宝之路": ["觅宝大类"],
                 },
             },
             "修身大类": {
@@ -244,6 +260,12 @@ class HeroCultivationTask(YirenTask):
                 "sub_configs": {YANWU_CATEGORY: ["研武关卡"]},
             },
             "研武关卡": {"type": "drop_down", "options": list(YANWU_CARDS)},
+            "觅宝大类": {
+                "type": "drop_down",
+                "options": [MIBAO_CATEGORY],
+                "sub_configs": {MIBAO_CATEGORY: ["觅宝关卡"]},
+            },
+            "觅宝关卡": {"type": "drop_down", "options": list(MIBAO_CARDS)},
             "最大挑战次数": {"min": 0, "max": 200},
             "奖励倍数策略": {"type": "drop_down", "options": list(MULTIPLIER_POLICIES)},
         }
@@ -458,6 +480,19 @@ class HeroCultivationTask(YirenTask):
                     f"研武关卡不受支持: {raw!r}；可选 {list(YANWU_CARDS)}"
                 )
             return [target]
+        if road == "觅宝之路":
+            category = cfg.get("觅宝大类", MIBAO_CATEGORY)
+            if category != MIBAO_CATEGORY:
+                raise RuntimeError(
+                    f"觅宝大类不受支持: {category!r}；可选 {[MIBAO_CATEGORY]}"
+                )
+            raw = cfg.get("觅宝关卡", MIBAO_CARDS[0])
+            target = canonical_target(raw)
+            if target not in MIBAO_CARDS:
+                raise RuntimeError(
+                    f"觅宝关卡不受支持: {raw!r}；可选 {list(MIBAO_CARDS)}"
+                )
+            return [target]
         category = cfg.get("修身大类", XIUZHEN_CATEGORIES[0])
         if category not in CATEGORY_CARDS:
             raise RuntimeError(
@@ -652,7 +687,7 @@ class HeroCultivationTask(YirenTask):
         return boxes
 
     def _enter_cultivation_from_hub(self, road="修身之路"):
-        """主界面右下角『启程』→ 冒险地图 → 成长 → 指定道路（修身/研武）。
+        """主界面右下角『启程』→ 冒险地图 → 成长 → 指定道路（修身/研武/觅宝）。
 
         实测日常任务推进到一半（如行动力 10/20）时同行的『立即前往』会点不动；
         大厅『启程』始终能进冒险副本，因此作为稳定入口。日常页只用于识别/回归，
@@ -717,8 +752,8 @@ class HeroCultivationTask(YirenTask):
             raise RuntimeError(
                 f"不在副本道路总览，当前[{sc}]，OCR: {self._join(boxes)[:180]}"
             )
-        if cat == "研武之路":
-            self._open_yanwu_card(target, boxes)
+        if cat in ("研武之路", "觅宝之路"):
+            self._open_carousel_card(target, boxes, cat)
             return
         labels = [
             b for b in boxes
@@ -774,10 +809,10 @@ class HeroCultivationTask(YirenTask):
                 result[name] = b
         return result
 
-    def _visible_yanwu_cards(self, boxes):
-        """Return normalized training-road titles in the bottom horizontal carousel."""
+    def _visible_carousel_cards(self, boxes, card_names):
+        """Return normalized road titles in the bottom horizontal carousel."""
         h = getattr(self, "height", None) or DESIGN_H
-        wanted = {_norm(name) for name in YANWU_CARDS}
+        wanted = {_norm(name) for name in card_names}
         result = {}
         for b in boxes:
             name = _norm(getattr(b, "name", ""))
@@ -785,14 +820,32 @@ class HeroCultivationTask(YirenTask):
                 result[name] = b
         return result
 
+    def _visible_yanwu_cards(self, boxes):
+        """Return normalized training-road titles in the bottom horizontal carousel."""
+        return self._visible_carousel_cards(boxes, YANWU_CARDS)
+
+    def _visible_mibao_cards(self, boxes):
+        """Return normalized treasure-road titles in the bottom horizontal carousel."""
+        return self._visible_carousel_cards(boxes, MIBAO_CARDS)
+
     def _open_yanwu_card(self, target, boxes):
-        """Locate one of the five cards in the horizontal carousel and open detail.
+        """Backward-compatible wrapper for the training-road carousel."""
+        return self._open_carousel_card(target, boxes, "研武之路")
+
+    def _open_mibao_card(self, target, boxes):
+        """Open one of the five 觅宝之路 cards from its carousel overview."""
+        return self._open_carousel_card(target, boxes, "觅宝之路")
+
+    def _open_carousel_card(self, target, boxes, road):
+        """Locate one of five cards in a road's horizontal carousel and open detail.
 
         The carousel shows four titles at a time. Wheel-up (positive scroll_amount)
-        moves the list left to reveal 土行研武; wheel-down resets to the left end.
+        moves the list right to reveal the fifth card; wheel-down resets to the left end.
+        研武之路 and 觅宝之路 share the same layout and interaction.
         Selection only opens detail; it does not spend stamina or enter combat.
         """
         wanted = _norm(target)
+        card_names = ROAD_CARDS[road]
         self._focus_game()
         self._scroll(1800, 1280, -20)
         self.sleep(0.8)
@@ -802,9 +855,9 @@ class HeroCultivationTask(YirenTask):
             found_boxes = self._boxes()
             if self._scene(found_boxes) != "cultivation_overview":
                 raise RuntimeError(
-                    f"查找研武卡片时离开总览，OCR: {self._join(found_boxes)[:200]}"
+                    f"查找{road}卡片时离开总览，OCR: {self._join(found_boxes)[:200]}"
                 )
-            visible = self._visible_yanwu_cards(found_boxes)
+            visible = self._visible_carousel_cards(found_boxes, card_names)
             found = visible.get(wanted)
             if found is not None:
                 break
@@ -814,15 +867,15 @@ class HeroCultivationTask(YirenTask):
                 self.sleep(0.8)
         if found is None:
             raise RuntimeError(
-                f"研武之路总览未识别到 {target!r}；可见卡片: "
-                f"{list(self._visible_yanwu_cards(found_boxes or []).values())}；"
+                f"{road}总览未识别到 {target!r}；可见卡片: "
+                f"{list(self._visible_carousel_cards(found_boxes or [], card_names).values())}；"
                 f"OCR: {self._join(found_boxes or [])[:240]}"
             )
         cx = int(found.x + found.width / 2)
         cy = int(found.y + found.height / 2)
         self._focus_game()
         self.click(cx, cy)
-        self.log_info(f"研武卡片: 识别到 {target} @({cx},{cy})，打开详情")
+        self.log_info(f"{road}卡片: 识别到 {target} @({cx},{cy})，打开详情")
 
         def detail_ready(_candidate_boxes, text):
             normalized = _norm(text)
@@ -849,7 +902,7 @@ class HeroCultivationTask(YirenTask):
         auto: use the game's max control (highest affordable multiplier).
         x1:   never press max; keep/default x1, decrement if a previous choice
               persisted, then confirm only when OCR reads multiplier == 1.
-        Both cultivation roads share this method; only action cost differs.
+        修身 x1=行动力1；研武/觅宝 x1=行动力3，其余倍率均按各自基数递增。
         """
         policy = self._multiplier_policy()
         self._tap(1910, 1305, wait=1.0)
@@ -1426,7 +1479,7 @@ class HeroCultivationTask(YirenTask):
         max_runs = self._max_runs()
         policy = self._multiplier_policy()
         self.log_info(
-            f"修身/研武之路配置: 主战={main} 援助={assists} 目标={targets} "
+            f"修身/研武/觅宝之路配置: 主战={main} 援助={assists} 目标={targets} "
             f"上限={max_runs if max_runs else '不限（打到行动力耗尽）'}场 "
             f"倍数策略={'仅x1' if policy == 'x1' else '自动最高可用'}"
         )
@@ -1478,6 +1531,6 @@ class HeroCultivationTask(YirenTask):
             if not progressed:
                 break
         summary = "；".join(history) if history else "无可支付资源的挑战，已跳过"
-        self.log_info(f"修身/研武之路结束: 成功{total}场；{summary}")
+        self.log_info(f"修身/研武/觅宝之路结束: 成功{total}场；{summary}")
         self.info_set("修身之路汇总", summary)
         return True

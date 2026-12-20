@@ -17,6 +17,7 @@ CLICK_DOWN_TIME = 0.08
 
 HUB_MARKERS = ("启程", "日常任务", "仓库", "冒险等级")
 YANWU_CARDS = tuple(f"{e}行研武" for e in ("金", "木", "水", "火", "土"))
+MIBAO_CARDS = ("炼锋与乱神", "蔓刃与震魄", "寒渊与摧元", "赤炎与破窍", "镇岳与蚀脉")
 
 # 大厅右下角模式开关（2560x1440 设计坐标）。右侧「切磋」金色高亮=切磋模式；
 # 左侧「冒险」金色高亮且主按钮为「启程」=冒险模式。切磋模式主按钮为「对决」。
@@ -396,6 +397,8 @@ class YirenTask(BaseTask):
         ) >= 3 and "异人推荐等级" not in t:
             return "cultivation_overview"
         if "研武之路" in t and sum(k in t for k in YANWU_CARDS) >= 3 and "异人等级推荐" not in t:
+            return "cultivation_overview"
+        if "觅宝之路" in t and sum(k in t for k in MIBAO_CARDS) >= 3 and "异人等级推荐" not in t:
             return "cultivation_overview"
         if "成长" in t and "挑战" in t and "冒险" in t and "异人推荐等级" not in t:
             return "adventure_map"

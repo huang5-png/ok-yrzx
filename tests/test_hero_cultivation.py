@@ -32,6 +32,8 @@ from tasks.hero_cultivation import (
     CHARACTER_NAMES,
     HeroCultivationStopped,
     HeroCultivationTask,
+    MIBAO_CARDS,
+    MIBAO_CATEGORY,
     MULTIPLIER_AUTO,
     MULTIPLIER_X1,
     ROAD_CARDS,
@@ -287,8 +289,8 @@ class TestCultivationLogic(unittest.TestCase):
         daily._enable_keep_on_top.assert_called_once_with()
         daily.ensure_adventure_mode.assert_called_once_with()
 
-    def test_catalog_has_all_24_dungeons(self):
-        self.assertEqual(len(ALL_TARGETS), 24)
+    def test_catalog_has_all_29_dungeons(self):
+        self.assertEqual(len(ALL_TARGETS), 29)
         self.assertEqual(len(CATEGORY_CARDS["基础材料"]), 4)
         for name in ("异人突破", "法器突破", "异人技能"):
             self.assertEqual(len(CATEGORY_CARDS[name]), 5)
@@ -297,10 +299,18 @@ class TestCultivationLogic(unittest.TestCase):
         self.assertEqual(category_for_target("异人技能·火"), "异人技能")
         self.assertEqual(YANWU_CARDS, ("金行研武", "木行研武", "水行研武", "火行研武", "土行研武"))
         self.assertEqual(set(ROAD_CARDS["研武之路"]), set(YANWU_CARDS))
-        self.assertEqual(len(set(ALL_TARGETS)), 24)
+        self.assertEqual(
+            MIBAO_CARDS,
+            ("炼锋与乱神", "蔓刃与震魄", "寒渊与摧元", "赤炎与破窍", "镇岳与蚀脉"),
+        )
+        self.assertEqual(set(ROAD_CARDS["觅宝之路"]), set(MIBAO_CARDS))
+        self.assertEqual(len(set(ALL_TARGETS)), 29)
         for target in YANWU_CARDS:
             self.assertEqual(category_for_target(target), "研武之路")
             self.assertEqual(road_for_target(target), "研武之路")
+        for target in MIBAO_CARDS:
+            self.assertEqual(category_for_target(target), "觅宝之路")
+            self.assertEqual(road_for_target(target), "觅宝之路")
         self.assertEqual(road_for_target("异人经验"), "修身之路")
         with self.assertRaises(ValueError):
             road_for_target("不存在")
@@ -322,10 +332,11 @@ class TestCultivationLogic(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "援助角色不受支持"):
             bare_task(主战角色="冯宝宝", 援助角色=["不存在"])._team_settings()
 
-    def test_target_selection_uses_road_category_level_for_all_24_targets(self):
-        self.assertEqual(ROAD_OPTIONS, ("修身之路", "研武之路"))
+    def test_target_selection_uses_road_category_level_for_all_29_targets(self):
+        self.assertEqual(ROAD_OPTIONS, ("修身之路", "研武之路", "觅宝之路"))
         self.assertEqual(XIUZHEN_CATEGORIES, ("基础材料", "异人突破", "法器突破", "异人技能"))
         self.assertEqual(YANWU_CATEGORY, "五行研武")
+        self.assertEqual(MIBAO_CATEGORY, "五路觅宝")
         for target in ALL_TARGETS:
             with self.subTest(target=target):
                 fields = target_selection_fields(target)
@@ -333,6 +344,9 @@ class TestCultivationLogic(unittest.TestCase):
                 if road_for_target(target) == "研武之路":
                     self.assertEqual(fields["研武大类"], YANWU_CATEGORY)
                     self.assertEqual(fields["研武关卡"], target)
+                elif road_for_target(target) == "觅宝之路":
+                    self.assertEqual(fields["觅宝大类"], MIBAO_CATEGORY)
+                    self.assertEqual(fields["觅宝关卡"], target)
                 else:
                     category = category_for_target(target)
                     self.assertEqual(fields["修身大类"], category)
@@ -356,6 +370,10 @@ class TestCultivationLogic(unittest.TestCase):
             bare_task(挑战道路="研武之路", 研武大类="不存在")._target_settings()
         with self.assertRaisesRegex(RuntimeError, "研武关卡不受支持"):
             bare_task(挑战道路="研武之路", 研武关卡="异人经验")._target_settings()
+        with self.assertRaisesRegex(RuntimeError, "觅宝大类不受支持"):
+            bare_task(挑战道路="觅宝之路", 觅宝大类="不存在")._target_settings()
+        with self.assertRaisesRegex(RuntimeError, "觅宝关卡不受支持"):
+            bare_task(挑战道路="觅宝之路", 觅宝关卡="金行研武")._target_settings()
 
     def test_legacy_multi_target_config_migrates_to_first_valid_dropdown_target(self):
         task = bare_task()
@@ -374,6 +392,13 @@ class TestCultivationLogic(unittest.TestCase):
         self.assertEqual(xiuzhen._target_settings(), ["法器经验"])
         xiuzhen.log_info.assert_called_once()
 
+        mibao = bare_task()
+        mibao._migrate_legacy_targets(["镇岳与蚀脉"])
+        self.assertEqual(mibao.config["挑战道路"], "觅宝之路")
+        self.assertEqual(mibao.config["觅宝大类"], MIBAO_CATEGORY)
+        self.assertEqual(mibao.config["觅宝关卡"], "镇岳与蚀脉")
+        self.assertEqual(mibao._target_settings(), ["镇岳与蚀脉"])
+
     def test_cascading_dropdown_fields_follow_road_and_category_visibility(self):
         from ok.core.config_schema import build_config_fields
 
@@ -384,13 +409,14 @@ class TestCultivationLogic(unittest.TestCase):
         tail_visible = ["最大挑战次数", "奖励倍数策略"]
 
         for road in ROAD_OPTIONS:
-            choices = (
-                [(category, CATEGORY_LEVEL_KEYS[category], list(cards))
-                 for category, cards in CATEGORY_CARDS.items()]
-                if road == "修身之路"
-                else [(YANWU_CATEGORY, "研武关卡", list(YANWU_CARDS))]
-            )
-            category_key = "修身大类" if road == "修身之路" else "研武大类"
+            if road == "修身之路":
+                choices = [(category, CATEGORY_LEVEL_KEYS[category], list(cards))
+                           for category, cards in CATEGORY_CARDS.items()]
+            elif road == "研武之路":
+                choices = [(YANWU_CATEGORY, "研武关卡", list(YANWU_CARDS))]
+            else:
+                choices = [(MIBAO_CATEGORY, "觅宝关卡", list(MIBAO_CARDS))]
+            category_key = {"修身之路": "修身大类", "研武之路": "研武大类", "觅宝之路": "觅宝大类"}[road]
             for category, level_key, level_options in choices:
                 with self.subTest(road=road, category=category):
                     cfg = dict(defaults)
@@ -451,19 +477,21 @@ class TestCultivationLogic(unittest.TestCase):
         )
 
     def test_yanwu_multiplier_cost_fallback_matches_live_values(self):
-        # Measured on the real 研武之路 dialog: x1..x5 -> action/tickets.
+        # Measured on real 研武之路 and 觅宝之路 dialogs: x1..x5 -> action/tickets.
         expected = {
             1: (3, 0), 2: (6, 2), 3: (9, 3), 4: (12, 4), 5: (15, 5),
         }
-        for multiplier, (action, tickets) in expected.items():
-            with self.subTest(multiplier=multiplier):
-                got = estimate_multiplier_cost("研武之路", multiplier)
-                self.assertEqual((got["action_cost"], got["ticket_cost"]), (action, tickets))
+        for road in ("研武之路", "觅宝之路"):
+            for multiplier, (action, tickets) in expected.items():
+                with self.subTest(road=road, multiplier=multiplier):
+                    got = estimate_multiplier_cost(road, multiplier)
+                    self.assertEqual((got["action_cost"], got["ticket_cost"]), (action, tickets))
         self.assertEqual(
             estimate_multiplier_cost("基础材料", 8),
             {"multiplier": 8, "action_cost": 8, "ticket_cost": 8},
         )
         self.assertEqual(estimate_multiplier_cost("研武之路", 1)["ticket_cost"], 0)
+        self.assertEqual(estimate_multiplier_cost("觅宝之路", 1)["ticket_cost"], 0)
 
     def test_multiplier_policy_config_defaults_aliases_and_invalid(self):
         self.assertEqual(MULTIPLIER_AUTO, "自动最高可用")
@@ -576,9 +604,9 @@ class TestCultivationLogic(unittest.TestCase):
         labels = [label for label, _cls in DAILY_STEPS]
         self.assertEqual(
             labels,
-            ["进入游戏", "领取邮件", "修身/研武之路", "活动签到", "日常任务领奖", "赛季通行证"],
+            ["进入游戏", "领取邮件", "修身/研武/觅宝之路", "活动签到", "日常任务领奖", "赛季通行证"],
         )
-        self.assertLess(labels.index("领取邮件"), labels.index("修身/研武之路"))
+        self.assertLess(labels.index("领取邮件"), labels.index("修身/研武/觅宝之路"))
         self.assertEqual(labels[-2:], ["日常任务领奖", "赛季通行证"])
 
 
@@ -838,6 +866,41 @@ class TestCultivationRecognition(unittest.TestCase):
         info, text = self.task._read_multiplier_dialog()
         self.assertEqual(info, {"multiplier": 3, "action_cost": 9, "ticket_cost": 3}, text)
         self.assertEqual(self.task._scene(), "multiplier_dialog")
+
+    def test_mibao_overview_cards_detail_and_multiplier_cost_ocr(self):
+        seen = set()
+        for name, expected in (
+            ("live_mibao_overview_left.png", ("炼锋与乱神", "蔓刃与震魄", "寒渊与摧元", "赤炎与破窍")),
+            ("live_mibao_overview_right.png", ("蔓刃与震魄", "寒渊与摧元", "赤炎与破窍", "镇岳与蚀脉")),
+        ):
+            with self.subTest(name=name):
+                self._image(name)
+                boxes = self.task._boxes()
+                self.assertEqual(self.task._scene(boxes), "cultivation_overview", self.task._join(boxes)[:300])
+                got = set(self.task._visible_mibao_cards(boxes))
+                self.assertEqual(got, {norm_label(x) for x in expected})
+                seen.update(got)
+        self.assertEqual(seen, {norm_label(x) for x in MIBAO_CARDS})
+
+        self._image("live_mibao_detail_lianfeng.png")
+        boxes = self.task._boxes()
+        text = self.task._join(boxes)
+        self.assertEqual(self.task._scene(boxes), "cultivation_detail", text[:300])
+        self.assertIn("炼锋与乱神", text)
+        self.assertIn("异人等级推荐", text)
+        self.assertIn("难度1", text.replace(" ", ""))
+        self.assertIn("消耗", text)
+
+        for name, expected in (
+            ("live_mibao_multiplier_x1.png", {"multiplier": 1, "action_cost": 3, "ticket_cost": None}),
+            ("live_mibao_multiplier_x2.png", {"multiplier": 2, "action_cost": 6, "ticket_cost": 2}),
+            ("live_mibao_multiplier_x5.png", {"multiplier": 5, "action_cost": 15, "ticket_cost": 5}),
+        ):
+            with self.subTest(name=name):
+                self._image(name)
+                info, dialog_text = self.task._read_multiplier_dialog()
+                self.assertEqual(info, expected, dialog_text)
+                self.assertEqual(self.task._scene(), "multiplier_dialog")
 
     def test_season_pass_entry_special_page_and_claim_button_states(self):
         self._image("season_hub_entry.png")
