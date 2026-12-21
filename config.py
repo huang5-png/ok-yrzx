@@ -18,7 +18,7 @@ GAME_PATH = GAME_DIR / GAME_EXE
 GAME_CLASS = "UnityWndClass"
 
 config = {
-    "version": "0.8.2",
+    "version": "0.8.3",
     "gui_title": "ok-yrzx · 异人之下日常助手",
     "game_name": "异人之下",
     "gui_icon": str(RESOURCE_ROOT / "icons" / "icon.png"),

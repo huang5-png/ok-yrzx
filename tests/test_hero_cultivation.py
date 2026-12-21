@@ -331,6 +331,54 @@ class TestCultivationLogic(unittest.TestCase):
         self.assertEqual(task2._team_settings(), ("如花（双头蛇）", ["张楚岚"]))
         self.assertEqual(set(CHARACTER_NAMES), set(AVATAR_FEATURES))
 
+    def test_team_config_assists_use_two_dropdowns_and_limit_two(self):
+        from tasks.hero_cultivation import ASSIST_NONE
+
+        task = bare_task(主战角色="张楚岚（绛宫雷）", 援助角色1="如花", 援助角色2="夏禾")
+        self.assertEqual(task._team_settings(), ("张楚岚（绛宫雷）", ["如花（双头蛇）", "夏禾"]))
+        task2 = bare_task(主战角色="冯宝宝", 援助角色1="张灵玉", 援助角色2=ASSIST_NONE)
+        self.assertEqual(task2._team_settings(), ("冯宝宝", ["张灵玉"]))
+        task3 = bare_task(主战角色="冯宝宝", 援助角色1=ASSIST_NONE, 援助角色2=ASSIST_NONE)
+        self.assertEqual(task3._team_settings(), ("冯宝宝", []))
+        dup = bare_task(主战角色="冯宝宝", 援助角色1="如花", 援助角色2="如花")
+        self.assertEqual(dup._team_settings(), ("冯宝宝", ["如花（双头蛇）"]))
+        dup.log_warning.assert_called_once()
+        with self.assertRaisesRegex(RuntimeError, "援助角色不受支持"):
+            bare_task(主战角色="冯宝宝", 援助角色1="不存在", 援助角色2=ASSIST_NONE)._team_settings()
+
+        proto = HeroCultivationTask(MagicMock(), None)
+        self.assertNotIn("援助角色", proto.default_config)
+        self.assertNotIn("援助角色", proto.config_type)
+        for key in ("主战角色", "援助角色1", "援助角色2"):
+            self.assertEqual(proto.config_type[key]["type"], "drop_down")
+        for key in ("援助角色1", "援助角色2"):
+            self.assertEqual(proto.config_type[key]["options"][0], ASSIST_NONE)
+        for name in ("张灵玉", "王也（入世）", "如花（火器）", "憨蛋儿", "希", "云"):
+            self.assertIn(name, proto.config_type["主战角色"]["options"])
+            self.assertIn(name, proto.config_type["援助角色1"]["options"])
+            self.assertIn(name, proto.config_type["援助角色2"]["options"])
+        # Defaults remain the original two assist names, each in its own dropdown.
+        self.assertEqual(proto.default_config["援助角色1"], "如花（双头蛇）")
+        self.assertEqual(proto.default_config["援助角色2"], "张楚岚")
+
+    def test_legacy_assist_multiselect_migrates_to_two_dropdowns(self):
+        task = bare_task()
+        task.config = {}
+        task._migrate_legacy_assists(["如花", "张楚岚", "夏禾", "诸葛青"])
+        self.assertEqual(task.config["援助角色1"], "如花（双头蛇）")
+        self.assertEqual(task.config["援助角色2"], "张楚岚")
+        task.log_warning.assert_called_once()
+        single = bare_task()
+        single.config = {}
+        single._migrate_legacy_assists(["张灵玉"])
+        self.assertEqual(single.config["援助角色1"], "张灵玉")
+        self.assertEqual(single.config["援助角色2"], "无")
+        empty = bare_task()
+        empty.config = {}
+        empty._migrate_legacy_assists([])
+        self.assertEqual((empty.config["援助角色1"], empty.config["援助角色2"]), ("无", "无"))
+        self.assertIsNone(HeroCultivationTask._legacy_assists_from({"援助角色1": "无"}))
+
     def test_invalid_team_config_is_rejected_before_actions(self):
         with self.assertRaisesRegex(RuntimeError, "主战角色不受支持"):
             bare_task(主战角色="不存在")._team_settings()
@@ -410,7 +458,7 @@ class TestCultivationLogic(unittest.TestCase):
         prototype = HeroCultivationTask(MagicMock(), None)
         defaults = prototype.default_config
         self.assertNotIn("挑战目标", defaults)
-        base_visible = ["主战角色", "援助角色", "挑战道路"]
+        base_visible = ["主战角色", "援助角色1", "援助角色2", "挑战道路"]
         tail_visible = ["最大挑战次数", "奖励倍数策略"]
 
         for road in ROAD_OPTIONS:
@@ -691,12 +739,16 @@ class TestCultivationLogic(unittest.TestCase):
                 task = bare_task()
                 task.config_type = {
                     "主战角色": {"type": "drop_down", "options": list(CHARACTER_NAMES)},
-                    "援助角色": {"type": "multi_selection", "options": list(CHARACTER_NAMES)},
+                    "援助角色1": {"type": "drop_down", "options": ["无"] + list(CHARACTER_NAMES)},
+                    "援助角色2": {"type": "drop_down", "options": ["无"] + list(CHARACTER_NAMES)},
                 }
                 task.config_description = {"主战角色": ""}
                 task.refresh_character_options()
                 self.assertIn("新角色·甲", task.config_type["主战角色"]["options"])
-                self.assertIn("新角色·甲", task.config_type["援助角色"]["options"])
+                self.assertIn("新角色·甲", task.config_type["援助角色1"]["options"])
+                self.assertIn("新角色·甲", task.config_type["援助角色2"]["options"])
+                self.assertIn("张灵玉", task.config_type["主战角色"]["options"])
+                self.assertIn("王也（入世）", task.config_type["援助角色2"]["options"])
                 self.assertIn("新角色·甲", task.config_description["主战角色"])
 
                 removed = chars.remove_custom_character("新角色·甲")

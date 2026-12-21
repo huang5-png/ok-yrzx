@@ -20,7 +20,7 @@ from tasks.characters import (
     DEFAULT_ASSISTS,
     DEFAULT_MAIN,
     canonical_character,
-    character_names,
+    candidate_character_names,
     match_custom_avatars,
 )
 from tasks.common import DESIGN_H, DESIGN_W, YirenTask
@@ -58,6 +58,9 @@ CATEGORY_TAP = {
 MULTIPLIER_AUTO = "自动最高可用"
 MULTIPLIER_X1 = "仅 x1"
 MULTIPLIER_POLICIES = (MULTIPLIER_AUTO, MULTIPLIER_X1)
+# 援助角色下拉里的“不设置”选项（两个援助位各一个下拉，天然限制最多 2 名）
+ASSIST_NONE = "无"
+ASSIST_NONE_VALUES = (ASSIST_NONE, "不设置", "不选", "无援助", "None", "none", "-")
 
 
 class HeroCultivationStopped(Exception):
@@ -185,7 +188,8 @@ class HeroCultivationTask(YirenTask):
         )
         self.default_config = {
             "主战角色": DEFAULT_MAIN,
-            "援助角色": list(DEFAULT_ASSISTS),
+            "援助角色1": DEFAULT_ASSISTS[0],
+            "援助角色2": DEFAULT_ASSISTS[1],
             "挑战道路": ROAD_OPTIONS[0],
             "修身大类": XIUZHEN_CATEGORIES[0],
             **{
@@ -199,10 +203,12 @@ class HeroCultivationTask(YirenTask):
             "最大挑战次数": 0,
             "奖励倍数策略": MULTIPLIER_AUTO,
         }
-        names = list(character_names())
+        names = list(candidate_character_names())
+        assist_options = [ASSIST_NONE] + names
         self.config_description = {
-            "主战角色": "快捷编队的主战位；可选内置角色或在『角色管理』页录入的自定义角色",
-            "援助角色": "勾选要出战的援助角色（最多2名，自动忽略主战角重复项与多余项）",
+            "主战角色": "快捷编队的主战位（下拉选择，含官方已上线/预告角色与已保存的自定义角色）",
+            "援助角色1": "第一个援助位（下拉选择；选『无』表示不设置；与主战或援助角色2重复时自动忽略）",
+            "援助角色2": "第二个援助位（下拉选择；选『无』表示不设置；两个援助位最多 2 名）",
             "挑战道路": "第一步：选择修身之路、研武之路或觅宝之路；下方会自动切换对应的大类和具体关卡下拉框",
             "修身大类": "第二步（修身之路）：选择基础材料、异人突破、法器突破或异人技能",
             "基础材料关卡": "第三步（基础材料）：选择异人经验、法器经验、佩玉经验或铜币",
@@ -218,7 +224,8 @@ class HeroCultivationTask(YirenTask):
         }
         self.config_type = {
             "主战角色": {"type": "drop_down", "options": names},
-            "援助角色": {"type": "multi_selection", "options": names},
+            "援助角色1": {"type": "drop_down", "options": assist_options},
+            "援助角色2": {"type": "drop_down", "options": assist_options},
             "挑战道路": {
                 "type": "drop_down",
                 "options": list(ROAD_OPTIONS),
@@ -268,8 +275,8 @@ class HeroCultivationTask(YirenTask):
         self._stop_requested = threading.Event()
 
     # ------------------------------------------------------- config migration
-    def _read_legacy_targets(self):
-        """Read pre-dropdown ``挑战目标`` before ok-script rewrites the config."""
+    def _read_legacy_config(self):
+        """Read raw saved JSON before ok-script drops removed/renamed keys."""
         try:
             from ok.util.config import Config
             from ok.util.file import get_relative_path, read_json_file
@@ -279,18 +286,68 @@ class HeroCultivationTask(YirenTask):
             )
             raw = read_json_file(path)
         except Exception as e:
-            self.log_warning(f"读取旧版挑战目标配置失败（忽略迁移）: {e}")
+            self.log_warning(f"读取旧版配置失败（忽略迁移）: {e}")
             return None
+        return raw if isinstance(raw, dict) else None
+
+    @staticmethod
+    def _legacy_targets_from(raw):
         if not isinstance(raw, dict):
             return None
         if "挑战道路" in raw or "挑战目标" not in raw:
             return None
         return raw.get("挑战目标")
 
+    @staticmethod
+    def _legacy_assists_from(raw):
+        if not isinstance(raw, dict):
+            return None
+        if "援助角色1" in raw or "援助角色2" in raw or "援助角色" not in raw:
+            return None
+        return raw.get("援助角色")
+
+    def _read_legacy_targets(self):
+        """Read pre-dropdown ``挑战目标`` before ok-script rewrites the config."""
+        return self._legacy_targets_from(self._read_legacy_config())
+
+    def _read_legacy_assists(self):
+        """Read old multi-selection ``援助角色`` list before config rewrite."""
+        return self._legacy_assists_from(self._read_legacy_config())
+
     def load_config(self):
-        legacy_targets = self._read_legacy_targets()
+        raw = self._read_legacy_config()
+        legacy_targets = self._legacy_targets_from(raw)
+        legacy_assists = self._legacy_assists_from(raw)
         super().load_config()
         self._migrate_legacy_targets(legacy_targets)
+        self._migrate_legacy_assists(legacy_assists)
+
+    def _migrate_legacy_assists(self, legacy_assists):
+        """Old 援助角色 multi-select list -> two dropdown fields (max 2)."""
+        if legacy_assists is None:
+            return
+        if isinstance(legacy_assists, str):
+            legacy_assists = re.split(r"[,，\n]", legacy_assists)
+        valid = []
+        for raw in legacy_assists or []:
+            if raw is None or str(raw).strip() in ("", *ASSIST_NONE_VALUES):
+                continue
+            name = canonical_character(raw)
+            if name and name not in valid:
+                valid.append(name)
+        chosen = valid[:2]
+        try:
+            self.config["援助角色1"] = chosen[0] if len(chosen) > 0 else ASSIST_NONE
+            self.config["援助角色2"] = chosen[1] if len(chosen) > 1 else ASSIST_NONE
+        except Exception as e:
+            self.log_warning(f"旧版援助角色迁移失败（保留默认）: {e}")
+            return
+        if len(valid) > 2:
+            self.log_warning(
+                f"旧版援助角色多选 {valid} 超过 2 名，已迁移为两个下拉并只保留前两名: {chosen}"
+            )
+        else:
+            self.log_info(f"旧版援助角色已迁移为两个下拉: {chosen}")
 
     def _migrate_legacy_targets(self, legacy_targets):
         if legacy_targets is None:
@@ -426,17 +483,26 @@ class HeroCultivationTask(YirenTask):
 
     # ------------------------------------------------------------------ config
     def refresh_character_options(self):
-        """Refresh 主战/援助 options after 『角色管理』 saves custom characters."""
-        names = list(character_names())
+        """Refresh 主战/援助 dropdown options after 『角色管理』 saves characters."""
+        names = list(candidate_character_names())
+        assist_options = [ASSIST_NONE] + names
         config_type = getattr(self, "config_type", None)
         if isinstance(config_type, dict):
-            for key in ("主战角色", "援助角色"):
+            main_entry = config_type.get("主战角色")
+            if isinstance(main_entry, dict):
+                main_entry["options"] = names
+            for key in ("援助角色1", "援助角色2"):
                 entry = config_type.get(key)
                 if isinstance(entry, dict):
-                    entry["options"] = names
+                    entry["options"] = assist_options
         description = getattr(self, "config_description", None)
         if isinstance(description, dict):
-            description["主战角色"] = "快捷编队的主战位；当前可用角色：" + "、".join(names)
+            description["主战角色"] = (
+                "快捷编队的主战位（下拉选择，共 "
+                f"{len(names)} 名官方/预告/自定义角色；当前："
+                + "、".join(names)
+                + "）"
+            )
 
     def _team_settings(self):
         cfg = getattr(self, "config", None) or {}
@@ -444,21 +510,31 @@ class HeroCultivationTask(YirenTask):
         main = canonical_character(raw_main)
         if not main:
             raise RuntimeError(f"软件设置里的主战角色不受支持: {raw_main!r}")
-        raw_assists = cfg.get("援助角色", DEFAULT_ASSISTS)
+        # 新版两个援助下拉（每项最多 1 名，天然限制最多 2 名援助）；旧版
+        # 多选列表「援助角色」仍兼容读取，避免旧配置/脚本调用失效。
+        if "援助角色1" in cfg or "援助角色2" in cfg:
+            raw_assists = [cfg.get("援助角色1", ASSIST_NONE), cfg.get("援助角色2", ASSIST_NONE)]
+        else:
+            raw_assists = cfg.get("援助角色", DEFAULT_ASSISTS)
         if isinstance(raw_assists, str):
             raw_assists = re.split(r"[,，\n]", raw_assists)
         assists = []
+        ignored = []
         for raw in raw_assists or []:
+            if raw is None or str(raw).strip() in ("", *ASSIST_NONE_VALUES):
+                continue
             name = canonical_character(raw)
             if not name:
                 raise RuntimeError(f"软件设置里的援助角色不受支持: {raw!r}")
             if name == main or name in assists:
+                ignored.append(name)
                 continue
             assists.append(name)
         if len(assists) > 2:
-            extra = assists[2:]
+            ignored.extend(assists[2:])
             assists = assists[:2]
-            self.log_warning(f"援助位只有2个，忽略多余选择: {extra}")
+        if ignored:
+            self.log_warning(f"援助角色重复或超过2个，已忽略: {ignored}")
         return main, assists
 
     def _target_settings(self):
