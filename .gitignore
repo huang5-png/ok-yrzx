@@ -17,6 +17,7 @@ ok_templates/
 icon_candidates/
 
 # 编辑器 / 系统
+.workbuddy/
 .idea/
 .vscode/
 *.lnk

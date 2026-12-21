@@ -14,6 +14,15 @@ import time
 
 from ok.feature.Box import Box
 
+from tasks.characters import (
+    AVATAR_FEATURES,
+    CHARACTER_NAMES,
+    DEFAULT_ASSISTS,
+    DEFAULT_MAIN,
+    canonical_character,
+    character_names,
+    match_custom_avatars,
+)
 from tasks.common import DESIGN_H, DESIGN_W, YirenTask
 
 
@@ -44,19 +53,8 @@ CATEGORY_TAP = {
     "异人技能": (2250, 1320),
 }
 
-# 角色头像模板：内部区域避开角标、等级与选中边框；即使名单顺序变化也能
-# 在整条名单 ROI 内找到同一角色。
-AVATAR_FEATURES = {
-    "冯宝宝": "avatar_fengbaobao",
-    "如花（双头蛇）": "avatar_ruhua",
-    "张楚岚": "avatar_zhangchulan",
-    "诸葛青": "avatar_zhugeqing",
-    "张楚岚（绛宫雷）": "avatar_zhangchulan_lei",
-    "夏禾": "avatar_xiahe",
-}
-CHARACTER_NAMES = tuple(AVATAR_FEATURES)
-DEFAULT_MAIN = "冯宝宝"
-DEFAULT_ASSISTS = ["如花（双头蛇）", "张楚岚"]
+# 角色头像：内置模板来自 tasks.characters.AVATAR_FEATURES，自定义模板由
+# 『角色管理』页（ui.character_manager）截图录入并保存在 configs/characters/。
 MULTIPLIER_AUTO = "自动最高可用"
 MULTIPLIER_X1 = "仅 x1"
 MULTIPLIER_POLICIES = (MULTIPLIER_AUTO, MULTIPLIER_X1)
@@ -75,17 +73,7 @@ def _norm(text: str) -> str:
     return text
 
 
-_CHAR_LOOKUP = {_norm(name): name for name in CHARACTER_NAMES}
-_CHAR_LOOKUP.update({
-    _norm("如花"): "如花（双头蛇）",
-    _norm("张楚岚（绛宫雷）"): "张楚岚（绛宫雷）",
-    _norm("张楚岚(绛宫雷)"): "张楚岚（绛宫雷）",
-})
 _TARGET_LOOKUP = {_norm(name): name for name in ALL_TARGETS}
-
-
-def canonical_character(name):
-    return _CHAR_LOOKUP.get(_norm(name))
 
 
 def canonical_target(name):
@@ -211,8 +199,9 @@ class HeroCultivationTask(YirenTask):
             "最大挑战次数": 0,
             "奖励倍数策略": MULTIPLIER_AUTO,
         }
+        names = list(character_names())
         self.config_description = {
-            "主战角色": "快捷编队的主战位；支持：冯宝宝、如花（双头蛇）、张楚岚、诸葛青、张楚岚（绛宫雷）、夏禾",
+            "主战角色": "快捷编队的主战位；可选内置角色或在『角色管理』页录入的自定义角色",
             "援助角色": "勾选要出战的援助角色（最多2名，自动忽略主战角重复项与多余项）",
             "挑战道路": "第一步：选择修身之路、研武之路或觅宝之路；下方会自动切换对应的大类和具体关卡下拉框",
             "修身大类": "第二步（修身之路）：选择基础材料、异人突破、法器突破或异人技能",
@@ -228,8 +217,8 @@ class HeroCultivationTask(YirenTask):
             "奖励倍数策略": "自动最高可用=按当前资源让游戏最大按钮选最高倍率；仅 x1=始终只选1倍、不调高（修身/研武/觅宝通用，独立于挑战次数）",
         }
         self.config_type = {
-            "主战角色": {"type": "drop_down", "options": list(CHARACTER_NAMES)},
-            "援助角色": {"type": "multi_selection", "options": list(CHARACTER_NAMES)},
+            "主战角色": {"type": "drop_down", "options": names},
+            "援助角色": {"type": "multi_selection", "options": names},
             "挑战道路": {
                 "type": "drop_down",
                 "options": list(ROAD_OPTIONS),
@@ -436,6 +425,19 @@ class HeroCultivationTask(YirenTask):
             raise HeroCultivationStopped("F12 用户停止运行")
 
     # ------------------------------------------------------------------ config
+    def refresh_character_options(self):
+        """Refresh 主战/援助 options after 『角色管理』 saves custom characters."""
+        names = list(character_names())
+        config_type = getattr(self, "config_type", None)
+        if isinstance(config_type, dict):
+            for key in ("主战角色", "援助角色"):
+                entry = config_type.get(key)
+                if isinstance(entry, dict):
+                    entry["options"] = names
+        description = getattr(self, "config_description", None)
+        if isinstance(description, dict):
+            description["主战角色"] = "快捷编队的主战位；当前可用角色：" + "、".join(names)
+
     def _team_settings(self):
         cfg = getattr(self, "config", None) or {}
         raw_main = cfg.get("主战角色", DEFAULT_MAIN)
@@ -1083,6 +1085,18 @@ class HeroCultivationTask(YirenTask):
             box = self.find_one(feature, threshold=threshold, box=roi, frame=frame)
             if box is not None:
                 found[canonical] = box
+        # 用户在『角色管理』录入的自定义头像模板（configs/characters/）。
+        # 已被内置模板命中的头像/名字不再重复分配，避免同一头像出现两个角色名。
+        frame = self.frame if frame is None else frame
+        if frame is not None:
+            found.update(
+                match_custom_avatars(
+                    frame,
+                    roi,
+                    existing=set(found),
+                    existing_boxes=list(found.values()),
+                )
+            )
         return found
 
     def _support_slots_filled(self, frame=None):

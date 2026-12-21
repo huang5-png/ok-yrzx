@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import tempfile
 import threading
 import unittest
@@ -11,6 +12,10 @@ from unittest.mock import MagicMock
 
 import cv2
 import numpy as np
+
+# Isolate custom character templates from the real configs/characters folder.
+_CUSTOM_CHARS_TMP = tempfile.TemporaryDirectory(prefix="yrzx_custom_chars_")
+os.environ["OK_YRZX_CHARACTERS_DIR"] = _CUSTOM_CHARS_TMP.name
 
 from config import config as project_config
 from tasks.common import (
@@ -566,6 +571,148 @@ class TestCultivationLogic(unittest.TestCase):
         self.assertEqual(fake._tap_box.call_args_list[0].args[0].name, "点击继续")
         self.assertEqual(fake._tap_box.call_args.kwargs["wait"], 1.4)
 
+    def test_daily_tasks_scene_with_growth_and_challenge_columns_is_not_adventure_map(self):
+        boxes = [
+            SimpleNamespace(name=n)
+            for n in (
+                "任务", "主界面", "新手历程", "日常任务", "今日活跃度 100/100",
+                "活跃度100可领取", "280", "领取", "成长之路", "挑战之路",
+                "冒险任务", "活跃度+50", "已结束", "快速对决或极速单挑",
+            )
+        ]
+        self.assertEqual(YirenTask._scene(bare_task(), boxes), "tasks")
+        # Adventure-map / hub OCR also contains 今日活跃度(0/100), 成长 and 挑战.
+        adventure_map = [
+            SimpleNamespace(name=n)
+            for n in (
+                "冒险等级初窥世相（8级）", "冒险任务", "日常任务",
+                "今日活跃度(0/100)", "章节进度4/33", "成长", "挑战",
+            )
+        ]
+        self.assertEqual(YirenTask._scene(bare_task(), adventure_map), "adventure_map")
+
+    def test_claim_visible_clicks_top_right_button_and_skips_status_text(self):
+        status = SimpleNamespace(name="活跃度100可领取", x=2190, y=268, width=240, height=28)
+        claimed = SimpleNamespace(name="已领取", x=2360, y=268, width=90, height=40)
+        claim = SimpleNamespace(name="领取", x=2350, y=262, width=110, height=52)
+
+        fake = bare_task()
+        fake._scale = MagicMock(return_value=1.0)
+        fake._boxes = MagicMock(side_effect=[
+            [status, claimed, claim],
+            [status, claimed],
+        ])
+        fake._tap_box = MagicMock()
+        fake._dismiss_reward_popups = MagicMock(return_value=0)
+        clicks = fake._claim_visible(max_clicks=4, label="日常任务")
+        self.assertEqual(clicks, 1)
+        fake._tap_box.assert_called_once()
+        self.assertIs(fake._tap_box.call_args.args[0], claim)
+        self.assertEqual(fake._tap_box.call_args.kwargs["wait"], 1.6)
+
+        # Status text alone must not be treated as a clickable claim button.
+        only_status = bare_task()
+        only_status._scale = MagicMock(return_value=1.0)
+        only_status._boxes = MagicMock(return_value=[status, claimed])
+        only_status._tap_box = MagicMock()
+        only_status._dismiss_reward_popups = MagicMock(return_value=0)
+        self.assertEqual(only_status._claim_visible(max_clicks=4, label="日常任务"), 0)
+        only_status._tap_box.assert_not_called()
+
+    def test_character_manager_tab_is_registered_and_importable(self):
+        from ui.character_manager import CharacterManagerTab
+
+        self.assertIn(["ui.character_manager", "CharacterManagerTab"], project_config["custom_tabs"])
+        self.assertEqual(CharacterManagerTab.__name__, "CharacterManagerTab")
+
+    def test_official_character_roster_is_offered_for_naming(self):
+        from tasks import characters as chars
+
+        self.assertEqual(len(chars.OFFICIAL_CHARACTER_NAMES), 19)
+        self.assertEqual(len(set(chars.OFFICIAL_CHARACTER_NAMES)), 19)
+        # All six built-in template names are part of the current official roster.
+        self.assertTrue(set(CHARACTER_NAMES).issubset(chars.OFFICIAL_CHARACTER_NAMES))
+        for name in ("张灵玉", "希", "云", "柳妍妍", "诸葛观", "苑陶", "凌九",
+                     "荣山", "诸葛升", "憨蛋儿", "巴伦", "薛幡", "如花（火器）"):
+            self.assertIn(name, chars.OFFICIAL_CHARACTER_NAMES)
+        candidates = chars.candidate_character_names()
+        for name in (*chars.OFFICIAL_CHARACTER_NAMES, *chars.UPCOMING_CHARACTER_NAMES):
+            self.assertIn(name, candidates)
+        # Task dropdown stays limited to recognizable characters while naming
+        # accepts the full official roster + aliases even without templates yet.
+        self.assertEqual(set(chars.character_names()), set(CHARACTER_NAMES))
+        self.assertEqual(chars.canonical_character("张灵玉"), "张灵玉")
+        self.assertEqual(chars.canonical_character("如花(火器)"), "如花（火器）")
+        self.assertEqual(chars.canonical_character("火如花"), "如花（火器）")
+        self.assertEqual(chars.canonical_character("憨蛋"), "憨蛋儿")
+        self.assertEqual(chars.canonical_character("王也"), "王也（入世）")
+        self.assertEqual(chars.canonical_character("王也(入世)"), "王也（入世）")
+
+    def test_custom_character_store_save_dedupe_delete_and_refresh_options(self):
+        from tasks import characters as chars
+
+        def make_avatar(seed):
+            rng = np.random.default_rng(seed)
+            image = np.zeros((175, 155, 3), dtype=np.uint8)
+            image[:, :] = rng.integers(20, 230, size=(1, 1, 3), dtype=np.uint8)
+            cv2.circle(image, (int(rng.integers(30, 120)), int(rng.integers(40, 130))),
+                       int(rng.integers(20, 45)), (40, 200, 240), -1)
+            cv2.rectangle(image, (10, 100), (140, 170), (180, 60, 40), -1)
+            return image
+
+        old = os.environ.get("OK_YRZX_CHARACTERS_DIR")
+        with tempfile.TemporaryDirectory(prefix="yrzx_store_") as tmp:
+            os.environ["OK_YRZX_CHARACTERS_DIR"] = tmp
+            try:
+                img1 = make_avatar(1)
+                path, added = chars.save_avatar_template("新角色·甲", img1)
+                self.assertTrue(added)
+                self.assertTrue(path.is_file())
+                self.assertIn("新角色·甲", chars.character_names())
+                self.assertEqual(chars.canonical_character("新角色·甲"), "新角色·甲")
+                self.assertEqual(chars.canonical_character(" 新角色·甲 "), "新角色·甲")
+
+                # Saving the same portrait again is deduplicated.
+                _path2, added_again = chars.save_avatar_template("新角色·甲", img1)
+                self.assertFalse(added_again)
+                self.assertEqual(len(chars.load_custom_templates()["新角色·甲"]), 1)
+
+                # A different portrait for the same character adds a second template.
+                _path3, added_second = chars.save_avatar_template("新角色·甲", make_avatar(2))
+                self.assertTrue(added_second)
+                self.assertEqual(len(chars.load_custom_templates()["新角色·甲"]), 2)
+
+                # Template cap keeps only the newest N files.
+                for seed in range(3, 7):
+                    chars.save_avatar_template("限两张某", make_avatar(seed), max_templates=2)
+                self.assertEqual(len(chars.load_custom_templates()["限两张某"]), 2)
+
+                # Task dropdown options refresh from the saved custom characters.
+                task = bare_task()
+                task.config_type = {
+                    "主战角色": {"type": "drop_down", "options": list(CHARACTER_NAMES)},
+                    "援助角色": {"type": "multi_selection", "options": list(CHARACTER_NAMES)},
+                }
+                task.config_description = {"主战角色": ""}
+                task.refresh_character_options()
+                self.assertIn("新角色·甲", task.config_type["主战角色"]["options"])
+                self.assertIn("新角色·甲", task.config_type["援助角色"]["options"])
+                self.assertIn("新角色·甲", task.config_description["主战角色"])
+
+                removed = chars.remove_custom_character("新角色·甲")
+                self.assertEqual(removed, 2)
+                self.assertNotIn("新角色·甲", chars.character_names())
+                self.assertEqual(chars.canonical_character("新角色·甲"), None)
+                self.assertFalse(path.exists())
+                # Built-in names and aliases remain available.
+                self.assertEqual(chars.canonical_character("如花"), "如花（双头蛇）")
+                self.assertEqual(chars.canonical_character("张楚岚(绛宫雷)"), "张楚岚（绛宫雷）")
+            finally:
+                if old is None:
+                    os.environ.pop("OK_YRZX_CHARACTERS_DIR", None)
+                else:
+                    os.environ["OK_YRZX_CHARACTERS_DIR"] = old
+
     def test_difficulty_text_markers_take_priority_and_choose_highest_unlocked(self):
         fake = bare_task()
         locked_box = SimpleNamespace(name="难度3未解锁", x=2260, y=360, width=120, height=32)
@@ -777,6 +924,50 @@ class TestCultivationRecognition(unittest.TestCase):
         self.h.set_image(str(path))
         self.assertEqual(self.task._detect_avatars(frame=self.task.frame), {})
         self.assertFalse(self.task._support_slots_filled())
+
+    def test_roster_detection_guesses_builtin_names_and_matches_custom_templates(self):
+        from tasks import characters as chars
+
+        path = self._image("roster_empty.png")
+        frame = self.task.frame
+        cards = chars.detect_roster_avatars(frame)
+        self.assertEqual([c["slot"] for c in cards], [0, 1, 2, 3, 4, 5])
+        for card in cards:
+            self.assertEqual(card["image"].shape[:2], (175, 155))
+        self.assertEqual([c["guess"] for c in cards], list(CHARACTER_NAMES))
+
+        # Real play resolutions: 6 cards detected and built-in names still prefilled.
+        src = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+        for w, h in ((1920, 1080), (1280, 720)):
+            resized = cv2.resize(src, (w, h), interpolation=cv2.INTER_AREA)
+            found = chars.detect_roster_avatars(resized)
+            self.assertEqual([c["slot"] for c in found], [0, 1, 2, 3, 4, 5], f"{w}x{h}")
+            self.assertEqual([c["guess"] for c in found], list(CHARACTER_NAMES), f"{w}x{h}")
+
+        # A blank frame must not produce avatar cards.
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertEqual(chars.detect_roster_avatars(blank), [])
+
+        old = os.environ.get("OK_YRZX_CHARACTERS_DIR")
+        with tempfile.TemporaryDirectory(prefix="yrzx_roster_") as tmp:
+            os.environ["OK_YRZX_CHARACTERS_DIR"] = tmp
+            try:
+                chars.save_avatar_template("自定义甲", cards[0]["image"])
+                chars.save_avatar_template("自定义乙", cards[3]["image"])
+                found = chars.match_custom_avatars(frame, self.task._roster_roi(), existing=())
+                self.assertEqual(set(found), {"自定义甲", "自定义乙"})
+                self.assertAlmostEqual(found["自定义甲"].x, 300, delta=8)
+                self.assertAlmostEqual(found["自定义甲"].y, 305, delta=8)
+                self.assertAlmostEqual(found["自定义乙"].x, 1085, delta=8)
+                self.assertAlmostEqual(found["自定义乙"].y, 315, delta=8)
+                # Existing built-in matches win; the same slot is never labeled twice.
+                avatars = self.task._detect_avatars(frame=frame)
+                self.assertEqual(set(avatars), set(CHARACTER_NAMES))
+            finally:
+                if old is None:
+                    os.environ.pop("OK_YRZX_CHARACTERS_DIR", None)
+                else:
+                    os.environ["OK_YRZX_CHARACTERS_DIR"] = old
 
     def test_daily_pve_button_is_selected_not_pvp(self):
         self._image("daily_tasks_pve.png")

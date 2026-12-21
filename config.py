@@ -18,7 +18,7 @@ GAME_PATH = GAME_DIR / GAME_EXE
 GAME_CLASS = "UnityWndClass"
 
 config = {
-    "version": "0.8.1",
+    "version": "0.8.2",
     "gui_title": "ok-yrzx · 异人之下日常助手",
     "game_name": "异人之下",
     "gui_icon": str(RESOURCE_ROOT / "icons" / "icon.png"),
@@ -75,6 +75,11 @@ config = {
         ["tasks.observe", "ObserveScreenTask"],
     ],
     "trigger_tasks": [],
+    # 自定义界面：左侧『角色管理』页（在『选择异人』界面截图录入自定义角色头像，
+    # 保存后同步到修身/研武/觅宝任务的主战/援助下拉与快捷编队头像识别）
+    "custom_tabs": [
+        ["ui.character_manager", "CharacterManagerTab"],
+    ],
     "mcp": {
         "enabled": False,
         "port": 8765,

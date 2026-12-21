@@ -400,6 +400,15 @@ class YirenTask(BaseTask):
             return "cultivation_overview"
         if "觅宝之路" in t and sum(k in t for k in MIBAO_CARDS) >= 3 and "异人等级推荐" not in t:
             return "cultivation_overview"
+        # 日常任务页左侧也有「成长之路/挑战之路/冒险任务」等栏目文案，
+        # 必须先于 adventure_map 判定，否则整页被误判为冒险地图而跳过领奖。
+        # 大厅卡片和冒险地图也会出现「今日活跃度(0/100)」，因此用任务页
+        # 独有的「主界面」页签/「活跃度+XX」行文案区分，并排除带「启程」的大厅。
+        if "今日活跃度" in t and "启程" not in t and (
+            "主界面" in t
+            or ("活跃度+" in t and ("已结束" in t or "立即前往" in t))
+        ):
+            return "tasks"
         if "成长" in t and "挑战" in t and "冒险" in t and "异人推荐等级" not in t:
             return "adventure_map"
         if "赛季特辑" in t and ("购买特辑" in t or "本赛季结束后刷新" in t):
@@ -502,6 +511,34 @@ class YirenTask(BaseTask):
             closed += 1
         return closed
 
+    @staticmethod
+    def _claim_button_candidates(boxes):
+        """Return clickable『领取』button boxes, skipping status descriptions.
+
+        The page can also show status text such as『活跃度100可领取』or『已领取』
+        that contains『领取』but is not a button; clicking it does nothing and
+        would previously consume the scan turn. Exact『领取』buttons come first,
+        then rightmost/topmost so the top-right activity reward is claimed first.
+        """
+        out = []
+        for b in boxes:
+            name = "".join((getattr(b, "name", "") or "").split())
+            if "领取" not in name:
+                continue
+            if any(k in name for k in ("已领取", "可领取", "未领取", "待领取", "不可领取")):
+                continue
+            if len(name) > 12:
+                continue
+            out.append((b, name))
+        out.sort(
+            key=lambda item: (
+                0 if item[1] == "领取" else 1,
+                getattr(item[0], "y", 0),
+                -getattr(item[0], "x", 0),
+            )
+        )
+        return [b for b, _name in out]
+
     def _claim_visible(self, max_clicks=6, label="领取"):
         """在当前页面 OCR 查找含“领取”但不含“已领取”的按钮并逐个点击。
         返回点击次数。相同位置连续出现视为点击无效并停止，避免死循环。
@@ -513,9 +550,7 @@ class YirenTask(BaseTask):
         tol_y = max(2, int(round(20 * scale)))
         for _ in range(max_clicks):
             boxes = self._boxes()
-            cands = self._find(boxes, ("领取",), exclude=("已领取",))
-            # 过滤掉描述性长句（只点按钮类文本）
-            cands = [b for b in cands if len(getattr(b, "name", "") or "") <= 12]
+            cands = self._claim_button_candidates(boxes)
             if not cands:
                 break
             b = cands[0]
