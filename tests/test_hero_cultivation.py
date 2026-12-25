@@ -8,7 +8,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import cv2
 import numpy as np
@@ -56,7 +56,9 @@ from tasks.hero_cultivation import (
     road_for_target,
     target_selection_fields,
 )
+from tasks.daily_routine import DAILY_STEPS, DailyRoutineTask
 from tasks.season_pass import find_season_claim_button, find_season_entry
+from ok.task.exceptions import TaskDisabledException
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "ok_templates"
@@ -1498,6 +1500,81 @@ class TestBackgroundModeFlag(unittest.TestCase):
         fake.log_info.assert_called_once()
         with self.assertRaises(HeroCultivationStopped):
             HeroCultivationTask._check_stop(fake)
+
+
+class TestBattleEntryAndStopHandling(unittest.TestCase):
+    """Regression tests for 研武之路 battle HUD fallback and user stop handling."""
+
+    @staticmethod
+    def _battle_wait_fake(scene, clock):
+        return SimpleNamespace(
+            log_info=MagicMock(),
+            log_warning=MagicMock(),
+            _check_stop=MagicMock(),
+            _paused_seconds=MagicMock(return_value=0.0),
+            _safe_screenshot=MagicMock(),
+            sleep=MagicMock(side_effect=lambda _dt: clock.advance(0.8)),
+            _boxes=MagicMock(side_effect=lambda: (clock.advance(0.8), [])[1]),
+            _join=MagicMock(return_value="战斗 击败 目标 技能"),
+            _scene=MagicMock(return_value=scene),
+        )
+
+    def test_wait_for_battle_hud_falls_back_when_wave_text_missing(self):
+        # 研武之路 HUD may not expose 「当前波次/击败所有敌人」; _scene returns
+        # "other"/"unknown" while the fight is already running.
+        class Clock:
+            now = 0.0
+
+            def __call__(self):
+                return self.now
+
+            def advance(self, dt):
+                self.now += dt
+
+        clock = Clock()
+        fake = self._battle_wait_fake("other", clock)
+        with patch("tasks.hero_cultivation.time.monotonic", clock):
+            self.assertTrue(HeroCultivationTask._wait_for_battle_hud(fake, "点击出战"))
+        fake.log_warning.assert_called()
+        self.assertIn("按通用战斗流程开始操作", fake.log_warning.call_args[0][0])
+        fake._safe_screenshot.assert_not_called()
+
+    def test_wait_for_battle_hud_does_not_enter_combat_from_known_overlay(self):
+        class Clock:
+            now = 0.0
+
+            def __call__(self):
+                return self.now
+
+            def advance(self, dt):
+                self.now += dt
+
+        clock = Clock()
+        fake = self._battle_wait_fake("formation", clock)
+        with patch("tasks.hero_cultivation.time.monotonic", clock):
+            with self.assertRaises(RuntimeError) as ctx:
+                HeroCultivationTask._wait_for_battle_hud(fake, "点击出战", timeout=16.0)
+        self.assertIn("画面[formation]", str(ctx.exception))
+        fake._safe_screenshot.assert_called_once()
+        fake.log_warning.assert_not_called()
+
+    def test_daily_routine_stops_immediately_when_task_disabled(self):
+        disabled = MagicMock()
+        disabled.run.side_effect = TaskDisabledException()
+        later = MagicMock()
+        steps = list(DAILY_STEPS)
+        self.assertGreaterEqual(len(steps), 3)
+        fake = SimpleNamespace(
+            _enable_keep_on_top=MagicMock(),
+            _scene=MagicMock(return_value="hub"),
+            ensure_adventure_mode=MagicMock(),
+            get_task_by_class=MagicMock(side_effect=[disabled] + [later] * len(steps)),
+            log_info=MagicMock(),
+        )
+        with self.assertRaises(TaskDisabledException):
+            DailyRoutineTask.run(fake)
+        later.run.assert_not_called()
+        self.assertTrue(any("用户停止任务" in str(c) for c in fake.log_info.call_args_list))
 
 
 if __name__ == "__main__":

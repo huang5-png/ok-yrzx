@@ -6,6 +6,7 @@ from tasks.event_signin import EventSigninTask
 from tasks.daily_tasks import DailyTasksTask
 from tasks.season_pass import SeasonPassTask
 from tasks.hero_cultivation import HeroCultivationTask
+from ok.task.exceptions import TaskDisabledException
 
 
 DAILY_STEPS = (
@@ -43,6 +44,11 @@ class DailyRoutineTask(YirenTask):
                 task = self.get_task_by_class(cls)
                 task.run()
                 results[label] = "OK"
+            except TaskDisabledException:
+                # 用户点击了停止：必须立即中止整条流水线，否则后续步骤会
+                # 在 disabled 的 executor 上空转并报一串误导性的等待超时。
+                self.log_info(f"[{label}] 用户停止任务，一键日常中止")
+                raise
             except Exception as e:
                 results[label] = f"失败: {e}"
                 self.log_info(f"[{label}] 失败: {e}")

@@ -1401,6 +1401,11 @@ class HeroCultivationTask(YirenTask):
                     if m and m.group(0) != last_wave:
                         last_wave = m.group(0)
                         self.log_info(f"战斗进度: {last_wave}")
+                    if i and i % 198 == 0:
+                        self.log_info(
+                            f"战斗输出中（已 {time.monotonic() - started - self._paused_seconds():.0f}s），"
+                            f"OCR: {text[:120]}"
+                        )
         except HeroCultivationStopped:
             result = "stopped"
         finally:
@@ -1418,24 +1423,57 @@ class HeroCultivationTask(YirenTask):
             return False
         return True
 
-    def _wait_for_battle_hud(self, context="出战", timeout=50.0):
-        """Wait until loading has ended and the in-battle HUD is visible."""
+    # Scenes that are definitively NOT an active combat view. 研武之路 combat
+    # HUD may not expose the 「当前波次/击败所有敌人」 OCR text used by 修身/觅宝,
+    # so _scene() can return "other"/"unknown" while the fight is already live.
+    _NON_BATTLE_SCENES = frozenset({
+        "multiplier_dialog", "battle_settings", "battle_result", "roster",
+        "formation", "cultivation_detail", "cultivation_overview",
+        "adventure_map", "tasks", "season_special", "season_overview",
+        "hub", "mail", "function", "activity", "title", "settings",
+    })
+
+    def _wait_for_battle_hud(self, context="出战", timeout=32.0):
+        """Wait until combat is live, with a fallback for HUDs lacking wave text.
+
+        Normal path: OCR sees 「当前波次/击败所有敌人」 (scene == "battle").
+        Fallback: once the view has left every known non-battle scene and stayed
+        stable for a few seconds, start the combat loop anyway so 研武之路 never
+        sits idle after 出战. The loop itself detects 挑战成功/挑战失败 to finish.
+        """
         started = time.monotonic()
-        last_text = ""
+        last_scene, last_text = "unknown", ""
+        unknown_since = None
+        last_log_at = started
         while True:
             self._check_stop()
-            if time.monotonic() - started - self._paused_seconds() >= timeout:
-                break
+            elapsed = time.monotonic() - started - self._paused_seconds()
+            if elapsed >= timeout:
+                self._safe_screenshot("wait_battle_hud_timeout")
+                raise RuntimeError(
+                    f"{context}后未进入战斗（画面[{last_scene}]），OCR: {last_text[:220]}"
+                )
             boxes = self._boxes()
             sc = self._scene(boxes)
+            last_scene, last_text = sc, self._join(boxes)
             if sc == "battle":
                 return True
-            if sc == "battle_result":
-                last_text = self._join(boxes)
+            if sc not in HeroCultivationTask._NON_BATTLE_SCENES:
+                if unknown_since is None:
+                    unknown_since = time.monotonic()
+                stable = time.monotonic() - unknown_since - self._paused_seconds()
+                if stable >= 5.0 and elapsed >= 8.0:
+                    self.log_warning(
+                        f"{context}后未识别到波次文案（画面[{sc}]），"
+                        f"按通用战斗流程开始操作；OCR: {last_text[:160]}"
+                    )
+                    return True
             else:
-                last_text = self._join(boxes)
+                unknown_since = None
+            if elapsed - last_log_at >= 8.0:
+                last_log_at = elapsed
+                self.log_info(f"{context}后等待战斗画面[{sc}]，OCR: {last_text[:160]}")
             self.sleep(0.8)
-        raise RuntimeError(f"{context}后未进入战斗，OCR: {last_text[:220]}")
 
     def _combat_until_settlement(self, target):
         """Run combat from an active HUD until settlement; leave success page open."""
