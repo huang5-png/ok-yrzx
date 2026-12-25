@@ -539,6 +539,47 @@ class YirenTask(BaseTask):
         )
         return [b for b, _name in out]
 
+    def _activity_claim_button(self, frame=None):
+        """Locate the orange 活跃度领取 button when OCR cannot read its label.
+
+        2026-12-24 实机：日常任务页 100/100 里程碑的『领取』按钮渲染成无文字的
+        橙色渐变长条，OCR 只读到旁边的『280』，纯文字扫描会漏领。橙色按钮位于
+        右上角活跃度条（设计坐标约 2215,244,207,59）；已领取时该处没有橙色块。
+        """
+        import cv2
+        import numpy as np
+
+        frame = getattr(self, "frame", None) if frame is None else frame
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return None
+        height, width = frame.shape[:2]
+        sx, sy = width / DESIGN_W, height / DESIGN_H
+        rx, ry, rw, rh = 2140, 215, 330, 120
+        x1, y1 = int(round(rx * sx)), int(round(ry * sy))
+        x2 = min(width, int(round((rx + rw) * sx)))
+        y2 = min(height, int(round((ry + rh) * sy)))
+        if x2 <= x1 or y2 <= y1:
+            return None
+        roi = frame[y1:y2, x1:x2, :3]
+        b, g, r = cv2.split(roi)
+        mask = ((r > 150) & (g > 90) & (b < 120) & (r > g)).astype(np.uint8)
+        if not mask.any():
+            return None
+        _num, _labels, stats, _centroids = cv2.connectedComponentsWithStats(mask, 8)
+        min_area = max(40, int(round(6000 * sx * sy)))
+        min_w, min_h = 60 * sx, 25 * sy
+        best = None
+        for stat in stats[1:]:
+            x, y, w, h, area = (int(v) for v in stat)
+            if area < min_area or w < min_w or h < min_h:
+                continue
+            if best is None or area > best[4]:
+                best = (x, y, w, h, area)
+        if best is None:
+            return None
+        x, y, w, h, _area = best
+        return Box(x1 + x, y1 + y, w, h, name="活跃度领取")
+
     def _claim_visible(self, max_clicks=6, label="领取"):
         """在当前页面 OCR 查找含“领取”但不含“已领取”的按钮并逐个点击。
         返回点击次数。相同位置连续出现视为点击无效并停止，避免死循环。
@@ -551,6 +592,10 @@ class YirenTask(BaseTask):
         for _ in range(max_clicks):
             boxes = self._boxes()
             cands = self._claim_button_candidates(boxes)
+            if not cands:
+                # OCR 可能读不出无文字的橙色活跃度按钮，退回到像素色块定位。
+                fallback = self._activity_claim_button()
+                cands = [fallback] if fallback is not None else []
             if not cands:
                 break
             b = cands[0]

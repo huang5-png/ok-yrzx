@@ -52,6 +52,7 @@ from tasks.hero_cultivation import (
     highest_unlocked_difficulty,
     normalize_multiplier_policy,
     parse_multiplier_ocr,
+    resolve_multiplier_cost,
     road_for_target,
     target_selection_fields,
 )
@@ -60,6 +61,7 @@ from tasks.season_pass import find_season_claim_button, find_season_entry
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "ok_templates"
 HAS_PRIVATE_FIXTURES = (TEMPLATES / "roster_empty.png").exists()
+HAS_EIGHT_SLOT_FIXTURE = (TEMPLATES / "roster_eight_1920x1080.jpg").exists()
 
 
 def bare_task(**cfg):
@@ -545,6 +547,43 @@ class TestCultivationLogic(unittest.TestCase):
         )
         self.assertEqual(estimate_multiplier_cost("研武之路", 1)["ticket_cost"], 0)
         self.assertEqual(estimate_multiplier_cost("觅宝之路", 1)["ticket_cost"], 0)
+        # 修身之路: x1=1/0, x6=6/6 (live 2026-12-22: 15 stamina -> 6 after 9 x1 runs).
+        self.assertEqual(
+            estimate_multiplier_cost("异人技能", 1),
+            {"multiplier": 1, "action_cost": 1, "ticket_cost": 0},
+        )
+        self.assertEqual(
+            estimate_multiplier_cost("异人技能", 6),
+            {"multiplier": 6, "action_cost": 6, "ticket_cost": 6},
+        )
+
+    def test_multiplier_cost_resolution_rejects_misread_ocr_digits(self):
+        # Live bug 2026-12-22: 修身 x1 dialog OCR read 行动力消耗 7 while every
+        # run actually deducted 1, so the task stopped with 6 stamina left.
+        resolved, warning = resolve_multiplier_cost(
+            "异人技能", 1, {"multiplier": 1, "action_cost": 7, "ticket_cost": None}
+        )
+        self.assertEqual(resolved, {"multiplier": 1, "action_cost": 1, "ticket_cost": 0})
+        self.assertIsNotNone(warning)
+        self.assertIn("7", warning)
+        # Matching OCR is accepted without warning.
+        resolved, warning = resolve_multiplier_cost(
+            "研武之路", 3, {"multiplier": 3, "action_cost": 9, "ticket_cost": 3}
+        )
+        self.assertEqual(resolved, {"multiplier": 3, "action_cost": 9, "ticket_cost": 3})
+        self.assertIsNone(warning)
+        # x1 must never charge permits even if OCR is noisy, and missing
+        # fields fall back to the schedule silently.
+        resolved, warning = resolve_multiplier_cost(
+            "异人技能", 1, {"multiplier": 1, "action_cost": 1, "ticket_cost": 5}
+        )
+        self.assertEqual(resolved["ticket_cost"], 0)
+        self.assertIsNotNone(warning)
+        resolved, warning = resolve_multiplier_cost(
+            "觅宝之路", 2, {"multiplier": 2, "action_cost": 6, "ticket_cost": None}
+        )
+        self.assertEqual(resolved, {"multiplier": 2, "action_cost": 6, "ticket_cost": 2})
+        self.assertIsNone(warning)
 
     def test_multiplier_policy_config_defaults_aliases_and_invalid(self):
         self.assertEqual(MULTIPLIER_AUTO, "自动最高可用")
@@ -604,6 +643,20 @@ class TestCultivationLogic(unittest.TestCase):
         fresh_positions = [c.args[:2] for c in fresh._tap.call_args_list]
         self.assertNotIn((1705, 640), fresh_positions)
         self.assertNotIn((985, 640), fresh_positions)
+
+        # Regression 2026-12-22: 修身 x1 OCR read action cost 7 while 6 stamina
+        # was actually enough for x1 (cost 1). The schedule must win so the
+        # remaining stamina is still spent instead of stopping early.
+        misread = self._mock_multiplier_task("自动最高可用")
+        misread._read_multiplier_dialog.return_value = (
+            {"multiplier": 1, "action_cost": 7, "ticket_cost": None}, "行动力消耗 7"
+        )
+        got = misread._set_max_multiplier("异人技能", 6, 0)
+        self.assertEqual(got, {"multiplier": 1, "action_cost": 1, "ticket_cost": 0})
+        misread.log_warning.assert_called()
+        self.assertIn((1440, 1006), [c.args[:2] for c in misread._tap.call_args_list])
+        self.assertTrue(HeroCultivationTask._can_afford(got, 6, 0))
+        self.assertFalse(HeroCultivationTask._can_afford(got, 0, 0))
 
     def test_activity_reward_claim_dismisses_all_continue_popups(self):
         fake = bare_task()
@@ -666,6 +719,70 @@ class TestCultivationLogic(unittest.TestCase):
         only_status._dismiss_reward_popups = MagicMock(return_value=0)
         self.assertEqual(only_status._claim_visible(max_clicks=4, label="日常任务"), 0)
         only_status._tap_box.assert_not_called()
+
+    @unittest.skipUnless(
+        (TEMPLATES / "daily_activity_orange_1920x1080.jpg").exists(),
+        "需要本地无文字橙色活跃度按钮截图 fixture",
+    )
+    def test_claim_visible_falls_back_to_orange_activity_button(self):
+        # 2026-12-24 live: 100/100 milestone button rendered as a textless orange
+        # bar; OCR only read the adjacent '280' and skipped claiming entirely.
+        src = cv2.imdecode(
+            np.fromfile(str(TEMPLATES / "daily_activity_orange_1920x1080.jpg"), dtype=np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        self.assertEqual(src.shape[:2], (1080, 1920))
+        for w, h in ((1920, 1080), (2560, 1440), (1280, 720)):
+            with self.subTest(resolution=f"{w}x{h}"):
+                frame = src if (w, h) == (1920, 1080) else cv2.resize(
+                    src, (w, h),
+                    interpolation=cv2.INTER_AREA if w < 1920 else cv2.INTER_CUBIC,
+                )
+                fake = bare_task()
+                fake._executor = SimpleNamespace(
+                    frame=frame, method=SimpleNamespace(width=w, height=h)
+                )
+                fake._scale = MagicMock(return_value=w / 2560)
+                fake._boxes = MagicMock(return_value=[
+                    SimpleNamespace(name="今日活跃度 100/100"),
+                    SimpleNamespace(name="280"),
+                ])
+                fake._tap_box = MagicMock()
+                claimed_frame = cv2.imread(str(TEMPLATES / "daily_tasks_pve.png"))
+                self.assertIsNotNone(claimed_frame)
+
+                def _dismiss(_frame=claimed_frame, **_kwargs):
+                    # Claiming removes the orange bar from the live screen.
+                    fake._executor.frame = _frame
+                    return 1
+
+                fake._dismiss_reward_popups = MagicMock(side_effect=_dismiss)
+                self.assertEqual(fake._claim_visible(max_clicks=4, label="日常任务"), 1)
+                box = fake._tap_box.call_args.args[0]
+                self.assertEqual(box.name, "活跃度领取")
+                self.assertAlmostEqual(
+                    (box.x + box.width / 2) / w,
+                    (2215 + 207 / 2) / 2560,
+                    delta=0.01,
+                )
+                self.assertAlmostEqual(
+                    (box.y + box.height / 2) / h,
+                    (244 + 59 / 2) / 1440,
+                    delta=0.01,
+                )
+
+        # Claimed/older daily tasks screen has no orange bar -> no blind click.
+        claimed = cv2.imread(str(TEMPLATES / "daily_tasks_pve.png"))
+        self.assertIsNotNone(claimed)
+        fake = bare_task()
+        fake._executor = SimpleNamespace(
+            frame=claimed, method=SimpleNamespace(width=2560, height=1440)
+        )
+        fake._scale = MagicMock(return_value=1.0)
+        fake._boxes = MagicMock(return_value=[SimpleNamespace(name="活跃度100可领取")])
+        fake._tap_box = MagicMock()
+        self.assertEqual(fake._claim_visible(max_clicks=4, label="日常任务"), 0)
+        fake._tap_box.assert_not_called()
 
     def test_character_manager_tab_is_registered_and_importable(self):
         from ui.character_manager import CharacterManagerTab
@@ -1020,6 +1137,57 @@ class TestCultivationRecognition(unittest.TestCase):
                     os.environ.pop("OK_YRZX_CHARACTERS_DIR", None)
                 else:
                     os.environ["OK_YRZX_CHARACTERS_DIR"] = old
+
+    @unittest.skipUnless(
+        HAS_EIGHT_SLOT_FIXTURE, "需要本地 8 槽位『选择异人』截图 fixture"
+    )
+    def test_roster_detection_supports_multi_row_grid(self):
+        from tasks import characters as chars
+
+        path = TEMPLATES / "roster_eight_1920x1080.jpg"
+        self.assertTrue(path.exists(), f"missing fixture: {path}")
+        src = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(src.shape[:2], (1080, 1920))
+        expected_guesses = [
+            "", "张楚岚", "如花（双头蛇）", "诸葛青", "夏禾", "", "张楚岚（绛宫雷）", ""
+        ]
+        for w, h in ((1920, 1080), (2560, 1440), (1280, 720)):
+            with self.subTest(resolution=f"{w}x{h}"):
+                frame = src if (w, h) == (1920, 1080) else cv2.resize(
+                    src, (w, h),
+                    interpolation=cv2.INTER_AREA if w < 1920 else cv2.INTER_CUBIC,
+                )
+                cards = chars.detect_roster_avatars(frame)
+                self.assertEqual([c["slot"] for c in cards], list(range(8)))
+                self.assertEqual([c["guess"] for c in cards], expected_guesses)
+                for card in cards:
+                    self.assertEqual(card["image"].shape[:2], (175, 155))
+
+        # Two-row grid: duplicate the sharp card band into the second row.
+        # The blurred background must never create phantom cards in empty rows.
+        two_rows = src.copy()
+        shift = round(chars.ROSTER_ROW_PITCH * (1920 / 2560))
+        two_rows[180 + shift:420 + shift, 150:1780] = src[180:420, 150:1780]
+        cards = chars.detect_roster_avatars(two_rows)
+        self.assertEqual([c["slot"] for c in cards], list(range(16)))
+        self.assertEqual([c["guess"] for c in cards], expected_guesses * 2)
+
+        # Auto-battle roster ROI must reach the multi-row grid while never
+        # treating right-side 援助位 portraits as roster avatars.
+        self._image("roster_eight_1920x1080.jpg")
+        roi = self.task._roster_roi()
+        last_x, last_y, last_w, last_h = chars.ROSTER_SLOT_CROPS[15]
+        scale = (getattr(self.task, "width", 2560) or 2560) / 2560
+        self.assertGreaterEqual(roi.x + roi.width, (last_x + last_w) * scale)
+        self.assertGreaterEqual(roi.y + roi.height, (last_y + last_h) * scale)
+        self._image("formation_filled.png")
+        custom_dir = Path(os.environ["OK_YRZX_CHARACTERS_DIR"])
+        for old in custom_dir.glob("*"):
+            if old.is_file():
+                old.unlink()
+        support_crop = self.task.frame[472:647, 2020:2175]
+        chars.save_avatar_template("援助位测试角色", support_crop)
+        self.assertNotIn("援助位测试角色", self.task._detect_avatars())
 
     def test_daily_pve_button_is_selected_not_pvp(self):
         self._image("daily_tasks_pve.png")

@@ -21,6 +21,7 @@ from tasks.characters import (
     DEFAULT_MAIN,
     canonical_character,
     candidate_character_names,
+    detect_roster_avatars,
     match_custom_avatars,
 )
 from tasks.common import DESIGN_H, DESIGN_W, YirenTask
@@ -145,12 +146,13 @@ def parse_multiplier_ocr(text: str):
 
 
 def estimate_multiplier_cost(road_or_category: str, multiplier: int) -> dict:
-    """Fallback cost when OCR misses one numeric field on the multiplier dialog.
+    """Canonical cost schedule for a reward multiplier on each cultivation road.
 
     Live 研武之路 / 觅宝之路 values (2560x1440):
       x1 action3/permits0, x2 6/2, x3 9/3, x4 12/4, x5 15/5.
-    修身之路 uses action=1*m and the same permit schedule. The caller always
-    prefers OCR-read costs; this formula only fills missing fields.
+    修身之路 uses action=1*m and the same permit schedule (verified live
+    x1=1, x6=6/6, x10=10/10). Use :func:`resolve_multiplier_cost` when OCR
+    readings are available so misread digits cannot override the schedule.
     """
     value = max(0, int(multiplier))
     action_base = 3 if road_or_category in ("研武之路", "觅宝之路") else 1
@@ -159,6 +161,30 @@ def estimate_multiplier_cost(road_or_category: str, multiplier: int) -> dict:
         "action_cost": action_base * value,
         "ticket_cost": 0 if value <= 1 else value,
     }
+
+
+def resolve_multiplier_cost(road_or_category: str, multiplier: int, ocr_info=None):
+    """Authoritative cost for the chosen multiplier, cross-checked with OCR.
+
+    The game's cost schedule is deterministic, while dialog OCR can misread a
+    small digit or pick up an adjacent number. On 2026-12-22 live logs 修身 x1
+    was read as 行动力消耗 7 even though each run only deducted 1; the wrong
+    cost made the task stop with 6 stamina left. The schedule therefore wins,
+    and OCR discrepancies are returned as a diagnostic warning for logging.
+
+    Returns ``(cost_dict, warning_text_or_None)``.
+    """
+    expected = estimate_multiplier_cost(road_or_category, multiplier)
+    info = ocr_info or {}
+    problems = []
+    ocr_action = info.get("action_cost")
+    if ocr_action not in (None, 0) and ocr_action != expected["action_cost"]:
+        problems.append(f"行动力消耗OCR={ocr_action}，规则={expected['action_cost']}")
+    ocr_ticket = info.get("ticket_cost")
+    if ocr_ticket not in (None, 0) and ocr_ticket != expected["ticket_cost"]:
+        problems.append(f"行动特许消耗OCR={ocr_ticket}，规则={expected['ticket_cost']}")
+    warning = "；".join(problems) if problems else None
+    return expected, warning
 
 
 def highest_unlocked_difficulty(entries):
@@ -1020,10 +1046,14 @@ class HeroCultivationTask(YirenTask):
         if value <= 0:
             self._tap(1120, 1007, wait=0.8)
             return None
-        fallback = estimate_multiplier_cost(category, value)
-        action_cost = info["action_cost"] if info["action_cost"] not in (None, 0) else fallback["action_cost"]
-        # x1 needs no permit (the dialog has no permit-cost row at x1).
-        ticket_cost = info["ticket_cost"] if info["ticket_cost"] is not None else fallback["ticket_cost"]
+        resolved, cost_warning = resolve_multiplier_cost(category, value, info)
+        action_cost = resolved["action_cost"]
+        ticket_cost = resolved["ticket_cost"]
+        if cost_warning:
+            self.log_warning(
+                f"奖励倍数弹窗费用识别异常（{cost_warning}），按道路/倍率规则修正为 "
+                f"行动力{action_cost}、行动特许{ticket_cost}；OCR: {dlg_text[:160]}"
+            )
         affordable = value > 0 and action_cost is not None and stamina >= action_cost
         if affordable and ticket_cost > 0:
             affordable = tickets is not None and tickets >= ticket_cost
@@ -1148,14 +1178,21 @@ class HeroCultivationTask(YirenTask):
 
     # ------------------------------------------------------------ roster / team
     def _roster_roi(self):
-        # Covers all six observed portrait positions with generous side margins.
-        return self.box_of_screen(0.07, 0.155, 0.715, 0.40, name="roster_roi")
+        # Covers the whole multi-row 『选择异人』 grid (8 columns x up to 3 rows).
+        return self.box_of_screen(0.07, 0.155, 0.90, 0.86, name="roster_roi")
 
     def _formation_support_roi(self):
         return self.box_of_screen(0.765, 0.27, 0.955, 0.56, name="formation_support_roi")
 
     def _detect_avatars(self, frame=None, threshold=0.92, roi=None):
-        roi = self._roster_roi() if roi is None else roi
+        frame = self.frame if frame is None else frame
+        if roi is None:
+            # On the 阵容 screen (after selecting a team) no roster grid is shown,
+            # but the right-side 援助位 portraits can match avatar templates. Guard
+            # the default roster ROI so they are never mistaken for roster slots.
+            if frame is not None and not detect_roster_avatars(frame):
+                return {}
+            roi = self._roster_roi()
         found = {}
         for canonical, feature in AVATAR_FEATURES.items():
             box = self.find_one(feature, threshold=threshold, box=roi, frame=frame)
@@ -1239,7 +1276,7 @@ class HeroCultivationTask(YirenTask):
         """在快捷编队界面清空旧选择并按 主战→援助 的顺序重新选择。"""
         self.log_info(f"角色识别: 配置阵容 主战={main} 援助={assists}")
         # Clear all currently assigned characters (including stale presets).
-        for _ in range(6):
+        for _ in range(8):
             boxes = self._boxes()
             avatars = self._detect_avatars(frame=self.frame)
             roles = self._roster_roles(boxes, avatars)
