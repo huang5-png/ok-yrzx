@@ -24,10 +24,10 @@
 
 ## 下载与首次发布
 
-- 最新版见 [GitHub Releases](https://github.com/huang5-png/ok-yrzx/releases)。**推荐下载 `v0.8.5` 官方 PyAppify 安装版**（内置 Python 3.12、ok-script 3.0.29、PySide6、OpenCV、ONNX Runtime、OCR模型，无需自己装 Python 或 `.venv`）：
-  - **推荐安装包**：`ok-yrzx-win32-Standard-setup-0.8.5-http-update.exe`，使用 Mirror酱/GitHub 完整更新包，无需 Git 和 pip，支持应用内更新源。
-  - **离线安装包**：`ok-yrzx-win32-Standard-setup-0.8.5.exe`。
-  - **便携/完整更新包**：`ok-yrzx-win32-Standard-full-v0.8.5.zip`；解压整个目录后运行 `ok-yrzx.cmd` 或 `ok-yrzx.exe`。`ok-yrzx-win32-Standard-update.json` 是更新清单，不是程序。
+- 最新版见 [GitHub Releases](https://github.com/huang5-png/ok-yrzx/releases)。**推荐下载 `v0.8.6` 官方 PyAppify 安装版**（内置 Python 3.12、ok-script 3.0.29、PySide6、OpenCV、ONNX Runtime、OCR模型，无需自己装 Python 或 `.venv`）：
+  - **推荐安装包**：`ok-yrzx-win32-Standard-setup-0.8.6-http-update.exe`，使用 Mirror酱/GitHub 完整更新包，无需 Git 和 pip，支持应用内更新源。
+  - **离线安装包**：`ok-yrzx-win32-Standard-setup-0.8.6.exe`。
+  - **便携/完整更新包**：`ok-yrzx-win32-Standard-full-v0.8.6.zip`；解压整个目录后运行 `ok-yrzx.cmd` 或 `ok-yrzx.exe`。`ok-yrzx-win32-Standard-update.json` 是更新清单，不是程序。
 - **应用内填 Mirror酱 CDK**：打开 GUI 左侧「关于」页 → 更新源（MirrorChyan）卡片，粘贴 CDK 并保存/校验。默认 Mirror酱优先，GitHub回退；不填 CDK 仍能检查版本并使用 GitHub 下载。CDK 只保存在本机配置，不要截图或发到群/Issue。
 - 仓库根目录的 `ok-yrzx.exe`（薄启动器）和源码 ZIP 给想运行源码/开发者，需要 `.venv` 和 `requirements.txt`。公开 Release 只提供 GUI 版本，不提供一键日常 EXE；历史 v0.6.0 PyInstaller 便携包没有应用内 CDK，不推荐新用户使用。
 - 反馈 Bug 请到 [Issues](https://github.com/huang5-png/ok-yrzx/issues)，附版本、脱敏日志、复现步骤，不要公开账号隐私或 MCP token。

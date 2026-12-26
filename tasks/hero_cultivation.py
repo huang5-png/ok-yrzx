@@ -62,6 +62,27 @@ MULTIPLIER_POLICIES = (MULTIPLIER_AUTO, MULTIPLIER_X1)
 # 援助角色下拉里的“不设置”选项（两个援助位各一个下拉，天然限制最多 2 名）
 ASSIST_NONE = "无"
 ASSIST_NONE_VALUES = (ASSIST_NONE, "不设置", "不选", "无援助", "None", "none", "-")
+# 同一异人的不同形态/立绘头像：名单中可能只出现其中一个，配置任一名都应能选中。
+# 2026-12-26 实机中名单只有『张楚岚（绛宫雷）』头像，配置『张楚岚』时旧版直接报错。
+SAME_CHARACTER_AVATARS = {
+    "张楚岚": ("张楚岚（绛宫雷）",),
+    "张楚岚（绛宫雷）": ("张楚岚",),
+}
+
+
+def _avatar_equiv_name(name):
+    """Canonical key for comparing configured names with recognized avatar names."""
+    return "张楚岚" if name in SAME_CHARACTER_AVATARS else name
+
+
+def _resolve_avatar_box(avatars, name):
+    """Return (recognized_name, Box) for a configured name, allowing same-character skins."""
+    if name in avatars:
+        return name, avatars[name]
+    for alt in SAME_CHARACTER_AVATARS.get(name, ()):
+        if alt in avatars:
+            return alt, avatars[alt]
+    return None, None
 
 
 class HeroCultivationStopped(Exception):
@@ -1237,7 +1258,9 @@ class HeroCultivationTask(YirenTask):
         if not self._support_slots_filled():
             return False
         found = self._detect_avatars(frame=self.frame, roi=self._formation_support_roi())
-        return set(found) == set(assists)
+        return {_avatar_equiv_name(n) for n in found} == {
+            _avatar_equiv_name(n) for n in assists
+        }
 
     def _roster_roles(self, boxes=None, avatars=None):
         """Map OCR 主战/援助 badges to the nearest recognized portrait."""
@@ -1293,11 +1316,14 @@ class HeroCultivationTask(YirenTask):
         for index, name in enumerate(desired):
             boxes = self._boxes()
             avatars = self._detect_avatars(frame=self.frame)
-            if name not in avatars:
+            avatar_name, box = _resolve_avatar_box(avatars, name)
+            if box is None:
                 raise RuntimeError(
                     f"快捷编队名单未识别到角色 {name}；已识别: {list(avatars)}"
                 )
-            self._click_avatar(avatars[name], wait=0.75)
+            if avatar_name != name:
+                self.log_info(f"名单中仅识别到同角色形态 {avatar_name}，用于替代 {name}")
+            self._click_avatar(box, wait=0.75)
             # Re-read OCR + templates after each pick; roster order can change.
             roles = {}
             for _ in range(3):
@@ -1305,11 +1331,11 @@ class HeroCultivationTask(YirenTask):
                 avatars = self._detect_avatars(frame=self.frame)
                 roles = self._roster_roles(boxes, avatars)
                 expected_role = "主战" if index == 0 else "援助"
-                if roles.get(name) == expected_role:
+                if roles.get(avatar_name) == expected_role:
                     break
                 self.sleep(0.35)
             expected_role = "主战" if index == 0 else "援助"
-            if roles.get(name) != expected_role:
+            if roles.get(avatar_name) != expected_role:
                 raise RuntimeError(
                     f"选择 {name} 后未识别为{expected_role}；当前角色: {roles}"
                 )
@@ -1317,9 +1343,15 @@ class HeroCultivationTask(YirenTask):
         boxes = self._boxes()
         avatars = self._detect_avatars(frame=self.frame)
         roles = self._roster_roles(boxes, avatars)
-        got_main = [n for n, r in roles.items() if r == "主战"]
-        got_assists = [n for n, r in roles.items() if r == "援助"]
-        if got_main != [main] or set(got_assists) != set(assists) or len(roles) != len(desired):
+        got_main = [_avatar_equiv_name(n) for n, r in roles.items() if r == "主战"]
+        got_assists = [_avatar_equiv_name(n) for n, r in roles.items() if r == "援助"]
+        want_main = _avatar_equiv_name(main)
+        want_assists = {_avatar_equiv_name(n) for n in assists}
+        if (
+            got_main != [want_main]
+            or set(got_assists) != want_assists
+            or len(roles) != len(desired)
+        ):
             raise RuntimeError(
                 f"快捷编队校验失败: 期望 主战[{main}] 援助{assists}，实际 {roles}"
             )
@@ -1514,15 +1546,14 @@ class HeroCultivationTask(YirenTask):
         self.log_info("结算页: 仍有可用资源，点击『再次挑战』继续")
         self._tap_box(again[0], wait=0.0)
         started = time.monotonic()
-        last = ""
+        last, last_scene = "", "unknown"
+        unknown_since = None
         while True:
             self._check_stop()
             elapsed = time.monotonic() - started - self._paused_seconds()
-            if elapsed >= timeout:
-                break
             boxes = self._boxes()
             sc = self._scene(boxes)
-            last = self._join(boxes)
+            last, last_scene = self._join(boxes), sc
             if sc == "battle":
                 self.log_info("再次挑战: 已进入下一场战斗")
                 return True
@@ -1534,9 +1565,30 @@ class HeroCultivationTask(YirenTask):
             if sc == "battle_result" and elapsed > 3.2:
                 self.log_warning(f"点击再次挑战后仍停留结算: {last[:180]}")
                 return False
+            # 与 _wait_for_battle_hud 同款兜底：研武/觅宝 HUD 可能漏掉波次文案，
+            # 离开所有已知非战斗界面并稳定后即认定为新战斗，避免空等超时挂机。
+            if sc not in self._NON_BATTLE_SCENES and last:
+                if unknown_since is None:
+                    unknown_since = time.monotonic()
+                stable = time.monotonic() - unknown_since - self._paused_seconds()
+                if stable >= 3.0 and elapsed >= 5.0:
+                    self.log_warning(
+                        f"再次挑战后未识别到波次文案（画面[{sc}]），按新战斗继续操作；"
+                        f"OCR: {last[:160]}"
+                    )
+                    return True
+            else:
+                unknown_since = None
+            if elapsed >= timeout:
+                if last_scene not in self._NON_BATTLE_SCENES and last:
+                    self.log_warning(
+                        f"再次挑战等待新战斗超时但画面已在战斗中（[{last_scene}]），"
+                        f"按新战斗继续；OCR: {last[:160]}"
+                    )
+                    return True
+                self.log_warning(f"再次挑战等待新战斗超时: {last[:180]}")
+                return False
             self.sleep(0.7)
-        self.log_warning(f"再次挑战等待新战斗超时: {last[:180]}")
-        return False
 
     def _fight_one(self, target, main, assists, difficulty, chosen, max_more):
         """Configure team once, then keep using 再次挑战 for consecutive fights.

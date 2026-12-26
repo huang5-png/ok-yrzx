@@ -388,7 +388,14 @@ class YirenTask(BaseTask):
             return "roster"
         if "阵容编辑" in t and "快捷编队" in t:
             return "formation"
-        if "当前波次" in t or "击败所有敌人" in t:
+        # 研武/觅宝之路 HUD 用「击败全部敌人 / 击败敌人：x/12」，没有「当前波次」
+        # 也没有「击败所有敌人」；旧版漏判会令「出战/再次挑战」后空等超时、挂机不动。
+        if (
+            "当前波次" in t
+            or "击败所有敌人" in t
+            or "击败全部敌人" in t
+            or "击败敌人" in t
+        ):
             return "battle"
         if ("异人推荐等级" in t or "异人等级推荐" in t) and "难度" in t:
             return "cultivation_detail"

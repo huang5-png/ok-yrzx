@@ -1558,6 +1558,101 @@ class TestBattleEntryAndStopHandling(unittest.TestCase):
         fake._safe_screenshot.assert_called_once()
         fake.log_warning.assert_not_called()
 
+    def test_yanwu_hud_without_wave_text_is_battle_scene(self):
+        # 研武/觅宝 HUD 用「击败全部敌人 / 击败敌人：x/12」，没有「当前波次」或「击败所有敌人」。
+        fake = SimpleNamespace(
+            _boxes=MagicMock(return_value=[
+                SimpleNamespace(name="冯宝宝"),
+                SimpleNamespace(name="击败全部敌人"),
+                SimpleNamespace(name="击败敌人：0/12"),
+                SimpleNamespace(name="Esc设置"),
+                SimpleNamespace(name="切换目标"),
+            ]),
+            _join=YirenTask._join,
+        )
+        self.assertEqual(HeroCultivationTask._scene(fake), "battle")
+
+    def test_again_starts_battle_recovers_when_yanwu_hud_lacks_wave_text(self):
+        class Clock:
+            now = 0.0
+
+            def __call__(self):
+                return self.now
+
+            def advance(self, dt):
+                self.now += dt
+
+        clock = Clock()
+
+        def build_fake(scene):
+            return SimpleNamespace(
+                log_info=MagicMock(),
+                log_warning=MagicMock(),
+                _check_stop=MagicMock(),
+                _paused_seconds=MagicMock(return_value=0.0),
+                _boxes=MagicMock(return_value=[SimpleNamespace(name="再次挑战")]),
+                _join=MagicMock(
+                    return_value="冯宝宝 击败全部敌人 击败敌人：0/12 设置 切换目标"
+                ),
+                _scene=MagicMock(return_value=scene),
+                _tap_box=MagicMock(side_effect=lambda *_a, **_kw: clock.advance(0.7)),
+                sleep=MagicMock(side_effect=lambda _dt: clock.advance(0.7)),
+                _NON_BATTLE_SCENES=HeroCultivationTask._NON_BATTLE_SCENES,
+            )
+
+        # New fight is live but OCR did not expose wave text: must enter combat, not time out.
+        clock.now = 0.0
+        fake = build_fake("other")
+        with patch("tasks.hero_cultivation.time.monotonic", clock):
+            self.assertTrue(
+                HeroCultivationTask._again_starts_battle(fake, "金行研武", timeout=50.0)
+            )
+        fake.log_warning.assert_called()
+        self.assertIn("按新战斗继续操作", fake.log_warning.call_args[0][0])
+
+        # Still on settlement (e.g. insufficient resources toast): must not falsely enter combat.
+        clock.now = 0.0
+        fake_result = build_fake("battle_result")
+        with patch("tasks.hero_cultivation.time.monotonic", clock):
+            self.assertFalse(
+                HeroCultivationTask._again_starts_battle(fake_result, "金行研武", timeout=50.0)
+            )
+        self.assertIn("仍停留结算", fake_result.log_warning.call_args[0][0])
+
+    def test_configure_team_accepts_same_character_skin(self):
+        # 2026-12-26 实机：名单里只有『张楚岚（绛宫雷）』头像，配置『张楚岚』时仍能选人。
+        from tasks.hero_cultivation import _resolve_avatar_box
+
+        avatar_boxes = {
+            "冯宝宝": SimpleNamespace(x=300, y=305, width=155, height=175),
+            "张楚岚（绛宫雷）": SimpleNamespace(x=1611, y=315, width=155, height=175),
+        }
+        name, box = _resolve_avatar_box(avatar_boxes, "张楚岚")
+        self.assertEqual((name, box), ("张楚岚（绛宫雷）", avatar_boxes["张楚岚（绛宫雷）"]))
+
+        roles = [
+            {"冯宝宝": "主战"},  # stale preset to clear
+            {},
+            {"冯宝宝": "主战"},  # after selecting main
+            {"冯宝宝": "主战", "张楚岚（绛宫雷）": "援助"},  # after selecting assist
+        ]
+        fake = SimpleNamespace(
+            log_info=MagicMock(),
+            log_warning=MagicMock(),
+            _boxes=MagicMock(return_value=[SimpleNamespace(name="主战")]),
+            frame=None,
+            _detect_avatars=MagicMock(return_value=avatar_boxes),
+            _roster_roles=MagicMock(side_effect=roles + [roles[-1]] * 6),
+            _click_avatar=MagicMock(),
+            _tap=MagicMock(),
+            sleep=MagicMock(),
+        )
+        HeroCultivationTask._configure_team(fake, "冯宝宝", ["张楚岚"])
+        self.assertEqual(fake._click_avatar.call_count, 3)
+        self.assertTrue(
+            any("同角色形态" in str(c) for c in fake.log_info.call_args_list)
+        )
+
     def test_daily_routine_stops_immediately_when_task_disabled(self):
         disabled = MagicMock()
         disabled.run.side_effect = TaskDisabledException()
