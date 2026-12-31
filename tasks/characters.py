@@ -36,9 +36,23 @@ AVATAR_FEATURES = {
     "张楚岚（绛宫雷）": "avatar_zhangchulan_lei",
     "夏禾": "avatar_xiahe",
 }
-BUILTIN_CHARACTER_NAMES = tuple(AVATAR_FEATURES)
-# 兼容旧代码/测试里从 hero_cultivation 导入的常量
-CHARACTER_NAMES = BUILTIN_CHARACTER_NAMES
+# 补充内置头像（assets/avatars/，不受 tools/build_templates.py 导出清理影响）：
+# 覆盖常见助战/多排角色（柳妍妍/张灵玉/如花（火器）/薛幡）以及部分默认/替换立绘
+# （冯宝宝默认背带裤、诸葛青黑衣立绘）。
+BUILTIN_EXTRA_AVATARS = (
+    ("柳妍妍", "avatar_liuyanyan.png"),
+    ("张灵玉", "avatar_zhanglingyu.png"),
+    ("如花（火器）", "avatar_ruhua_huoqi.png"),
+    ("薛幡", "avatar_xuefan.png"),
+    ("冯宝宝", "avatar_fengbaobao_default.png"),
+    ("诸葛青", "avatar_zhugeqing_hei.png"),
+)
+BUILTIN_EXTRA_AVATAR_THRESHOLD = 0.90
+BUILTIN_CHARACTER_NAMES = tuple(
+    dict.fromkeys((*AVATAR_FEATURES, *(name for name, _ in BUILTIN_EXTRA_AVATARS)))
+)
+# 兼容旧代码/测试里从 hero_cultivation 导入的基础 6 人常量（对应 roster_empty.png）
+CHARACTER_NAMES = tuple(AVATAR_FEATURES)
 DEFAULT_MAIN = "冯宝宝"
 DEFAULT_ASSISTS = ["如花（双头蛇）", "张楚岚"]
 
@@ -75,18 +89,18 @@ ROSTER_COLUMN_CROPS = (
     (1866, 315),
     (2126, 315),
 )
-# 卡片约 227x307 设计像素、水平间距约 34 -> 行距按 307+34≈340 推算，预留 3 排。
-# _has_portrait 用清晰度过滤模糊背景立绘，空排不会产生误报；若游戏实际行距不同，
-# 可用一张两排截图校准此值。
-ROSTER_ROW_PITCH = 340
+# 2026-12-31 真实两排 1920x1080 截图校准：等级/徽标/头像行距实测均为 325 设计像素
+# （旧版推算值 340 会令第二排向下偏约 15~24 设计像素，导致预选失配）。
+ROSTER_ROW_PITCH = 325
 ROSTER_ROWS = 3
 ROSTER_SLOT_CROPS = tuple(
     (x, y + row * ROSTER_ROW_PITCH, AVATAR_TEMPLATE_W, AVATAR_TEMPLATE_H)
     for row in range(ROSTER_ROWS)
     for x, y in ROSTER_COLUMN_CROPS
 )
-# 头像卡片是清晰立绘，背景的大号模糊角色立绘 Laplacian 方差实测 ≤19（卡片 ≥262）。
-ROSTER_MIN_SHARPNESS = 80.0
+# 头像卡片是清晰立绘（各分辨率实测 ≥262）；模糊背景立绘在真实 1080p 两排截图空槽
+# 最高实测 83.7，提高门槛至 150 可彻底过滤空槽误报且远离真实卡片下限。
+ROSTER_MIN_SHARPNESS = 150.0
 # 猜测已有角色名时在槽位四周留出的搜索边距（设计像素），兼容不同槽位
 # 手动标注的几像素偏移与角色列表重排。
 GUESS_PAD = 16
@@ -94,6 +108,7 @@ GUESS_PAD = 16
 _FEATURE_TO_NAME = {feature: name for name, feature in AVATAR_FEATURES.items()}
 _CUSTOM_CACHE = {"signature": None, "templates": {}}
 _BUILTIN_CACHE = {"signature": None, "templates": {}}
+_BUILTIN_EXTRA_CACHE = {"signature": None, "templates": {}}
 
 _CHAR_ALIASES = {
     "如花": "如花（双头蛇）",
@@ -299,11 +314,41 @@ def _builtin_template_dir() -> Path:
     return Path(__file__).resolve().parents[1] / "assets" / "templates"
 
 
-def load_builtin_templates() -> dict[str, list[np.ndarray]]:
-    """Built-in avatar templates loaded from assets/templates for name guessing."""
-    folder = _builtin_template_dir()
-    files = sorted(folder.glob("avatar_*.png")) if folder.is_dir() else []
+def _builtin_avatars_dir() -> Path:
+    return _builtin_template_dir().parent / "avatars"
+
+
+def load_builtin_extra_templates() -> dict[str, list[np.ndarray]]:
+    """Supplementary built-in avatar templates stored in assets/avatars/."""
+    folder = _builtin_avatars_dir()
+    files = [folder / filename for _name, filename in BUILTIN_EXTRA_AVATARS if (folder / filename).is_file()]
     signature = _template_signature(files)
+    if _BUILTIN_EXTRA_CACHE["signature"] == signature and _BUILTIN_EXTRA_CACHE["templates"]:
+        return _BUILTIN_EXTRA_CACHE["templates"]
+    templates: dict[str, list[np.ndarray]] = {}
+    for name, filename in BUILTIN_EXTRA_AVATARS:
+        path = folder / filename
+        if not path.is_file():
+            continue
+        image = _read_image(path)
+        if image is not None:
+            templates.setdefault(name, []).append(_to_template_size(image))
+    _BUILTIN_EXTRA_CACHE["signature"] = signature
+    _BUILTIN_EXTRA_CACHE["templates"] = templates
+    return templates
+
+
+def load_builtin_templates() -> dict[str, list[np.ndarray]]:
+    """Built-in avatar templates loaded from assets/templates and assets/avatars."""
+    folder = _builtin_template_dir()
+    extra_folder = _builtin_avatars_dir()
+    files = sorted(folder.glob("avatar_*.png")) if folder.is_dir() else []
+    extra_files = [
+        extra_folder / filename
+        for _name, filename in BUILTIN_EXTRA_AVATARS
+        if (extra_folder / filename).is_file()
+    ]
+    signature = _template_signature(files + extra_files)
     if _BUILTIN_CACHE["signature"] == signature and _BUILTIN_CACHE["templates"]:
         return _BUILTIN_CACHE["templates"]
     templates: dict[str, list[np.ndarray]] = {}
@@ -316,9 +361,19 @@ def load_builtin_templates() -> dict[str, list[np.ndarray]]:
         image = _read_image(path)
         if image is not None:
             templates.setdefault(name, []).append(_to_template_size(image))
+    for name, mats in load_builtin_extra_templates().items():
+        templates.setdefault(name, []).extend(mats)
     _BUILTIN_CACHE["signature"] = signature
     _BUILTIN_CACHE["templates"] = templates
     return templates
+
+
+def has_avatar_template(name: str, extra_names=()) -> bool:
+    """True if ``name`` (or any equivalent name) has at least one built-in or custom template."""
+    candidates = [name, *extra_names]
+    builtin = load_builtin_templates()
+    custom = load_custom_templates()
+    return any(bool(builtin.get(n)) or bool(custom.get(n)) for n in candidates)
 
 
 def save_avatar_template(name: str, image, *, dedupe_threshold=DEDUPE_THRESHOLD,
@@ -487,15 +542,9 @@ def _overlap_ratio(a, b) -> float:
     return inter / max(1.0, float(min(aw * ah, bw * bh)))
 
 
-def match_custom_avatars(frame, roi=None, threshold: float = CUSTOM_AVATAR_THRESHOLD,
+def _match_template_dict(templates, frame, roi=None, threshold: float = CUSTOM_AVATAR_THRESHOLD,
                          existing=(), existing_boxes=()) -> dict:
-    """Find saved custom character portraits inside ``roi``.
-
-    Returns ``{character name: Box}`` in frame pixel coordinates. Boxes already
-    recognized by built-in templates (``existing_boxes``) are suppressed so the
-    same portrait never gets two character names.
-    """
-    templates = load_custom_templates()
+    """Find portraits from ``templates`` inside ``roi``, suppressing duplicates/overlaps."""
     if not templates or frame is None or frame.size == 0:
         return {}
     height, width = frame.shape[:2]
@@ -529,7 +578,11 @@ def match_custom_avatars(frame, roi=None, threshold: float = CUSTOM_AVATAR_THRES
         if name in skip_names:
             continue
         for mat in mats:
-            tpl = mat if mat.shape[:2] == (th, tw) else cv2.resize(mat, (tw, th), interpolation=cv2.INTER_AREA)
+            if mat.shape[:2] == (th, tw):
+                tpl = mat
+            else:
+                interp = cv2.INTER_AREA if tw < mat.shape[1] else cv2.INTER_CUBIC
+                tpl = cv2.resize(mat, (tw, th), interpolation=interp)
             if tpl.shape[0] > region.shape[0] or tpl.shape[1] > region.shape[1]:
                 continue
             result = cv2.matchTemplate(region, tpl, cv2.TM_CCOEFF_NORMED)
@@ -548,3 +601,34 @@ def match_custom_avatars(frame, roi=None, threshold: float = CUSTOM_AVATAR_THRES
         found[name] = Box(x, y, tw, th, name=name)
         occupied.append(rect)
     return found
+
+
+def match_builtin_extra_avatars(frame, roi=None, threshold: float = BUILTIN_EXTRA_AVATAR_THRESHOLD,
+                                existing=(), existing_boxes=()) -> dict:
+    """Find supplementary built-in portraits (assets/avatars/) inside ``roi``."""
+    return _match_template_dict(
+        load_builtin_extra_templates(),
+        frame,
+        roi=roi,
+        threshold=threshold,
+        existing=existing,
+        existing_boxes=existing_boxes,
+    )
+
+
+def match_custom_avatars(frame, roi=None, threshold: float = CUSTOM_AVATAR_THRESHOLD,
+                         existing=(), existing_boxes=()) -> dict:
+    """Find saved custom character portraits inside ``roi``.
+
+    Returns ``{character name: Box}`` in frame pixel coordinates. Boxes already
+    recognized by built-in templates (``existing_boxes``) are suppressed so the
+    same portrait never gets two character names.
+    """
+    return _match_template_dict(
+        load_custom_templates(),
+        frame,
+        roi=roi,
+        threshold=threshold,
+        existing=existing,
+        existing_boxes=existing_boxes,
+    )

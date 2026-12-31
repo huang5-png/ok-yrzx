@@ -22,6 +22,8 @@ from tasks.characters import (
     canonical_character,
     candidate_character_names,
     detect_roster_avatars,
+    has_avatar_template,
+    match_builtin_extra_avatars,
     match_custom_avatars,
 )
 from tasks.common import DESIGN_H, DESIGN_W, YirenTask
@@ -164,6 +166,69 @@ def parse_multiplier_ocr(text: str):
         "action_cost": int(action.group(1)) if action else None,
         "ticket_cost": int(ticket.group(1)) if ticket else None,
     }
+
+
+def parse_multiplier_bar_ocr(text: str):
+    """Parse the standalone integer from a focused crop of the multiplier bar."""
+    match = re.search(r"(\d{1,3})", str(text or ""))
+    if not match:
+        return None
+    value = int(match.group(1))
+    return value if 0 <= value <= 99 else None
+
+
+def multiplier_minus_button_state(frame):
+    """Inspect the dialog '-' button brightness to tell x1 (disabled) from x2+ (enabled).
+
+    Measured across 720p..4K: x1 dimmed mean ≈22..26, x2+ bright mean ≈159..173.
+    Returns ``'disabled'``, ``'enabled'``, or ``None`` when unavailable/ambiguous.
+    """
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return None
+    ih, iw = frame.shape[:2]
+    if iw < 100 or ih < 100:
+        return None
+    mx = int(round(iw * 985 / DESIGN_W))
+    my = int(round(ih * 640 / DESIGN_H))
+    r = max(3, int(round(14 * iw / DESIGN_W)))
+    patch = frame[max(0, my - r):min(ih, my + r), max(0, mx - r):min(iw, mx + r), :3]
+    if patch.size == 0:
+        return None
+    mean = float(patch.mean())
+    if mean < 70.0:
+        return "disabled"
+    if mean >= 110.0:
+        return "enabled"
+    return None
+
+
+def infer_x1_multiplier(road_or_category: str, ocr_info, dlg_text: str, minus_state=None):
+    """Last-resort x1 inference when OCR drops the thin digit '1' in the dialog bar.
+
+    Never infers x1 if the '-' button is visibly enabled (bright white, i.e. >=x2)
+    or if permit cost is present. Used only after both full-dialog OCR and focused
+    bar OCR fail to read the multiplier digit.
+    """
+    info = ocr_info or {}
+    if info.get("multiplier") is not None:
+        return info["multiplier"]
+    text = str(dlg_text or "")
+    if "行动特许消耗" in text or info.get("ticket_cost") is not None:
+        return None
+    if minus_state == "enabled":
+        return None
+    base_action = estimate_multiplier_cost(road_or_category, 1)["action_cost"]
+    action_cost = info.get("action_cost")
+    if minus_state == "disabled" and action_cost in (None, base_action):
+        return 1
+    if (
+        minus_state is None
+        and action_cost == base_action
+        and "奖励倍数" in text
+        and "行动力消耗" in text
+    ):
+        return 1
+    return None
 
 
 def estimate_multiplier_cost(road_or_category: str, multiplier: int) -> dict:
@@ -1019,7 +1084,17 @@ class HeroCultivationTask(YirenTask):
     def _read_multiplier_dialog(self):
         dlg_boxes = self.ocr(x=0.29, y=0.30, to_x=0.70, to_y=0.68) or []
         text = self._join(dlg_boxes)
-        return parse_multiplier_ocr(text), text
+        info = parse_multiplier_ocr(text)
+        if info["multiplier"] is None:
+            # 720p~1080p 整框 OCR 经常漏检宽黑条正中的细体单字「1」；
+            # 单独对倍率数值条重跑一次局部 OCR 可稳定读出。
+            bar_boxes = self.ocr(x=0.38, y=0.36, to_x=0.68, to_y=0.425) or []
+            bar_text = self._join(bar_boxes)
+            bar_value = parse_multiplier_bar_ocr(bar_text)
+            if bar_value is not None:
+                info["multiplier"] = bar_value
+                text = f"{text} [倍率栏:{bar_text}]" if text else f"[倍率栏:{bar_text}]"
+        return info, text
 
     def _set_max_multiplier(self, category, stamina, tickets):
         """Choose multiplier by configured policy and verify displayed costs.
@@ -1036,27 +1111,40 @@ class HeroCultivationTask(YirenTask):
             timeout=6,
             desc="奖励倍数弹窗",
         )
+
+        def read_dialog():
+            info, dlg_text = self._read_multiplier_dialog()
+            if info["multiplier"] is None:
+                minus_state = multiplier_minus_button_state(getattr(self, "frame", None))
+                inferred = infer_x1_multiplier(category, info, dlg_text, minus_state=minus_state)
+                if inferred == 1:
+                    info = dict(info, multiplier=1)
+                    self.log_info(
+                        "奖励倍数弹窗漏检倍率数字「1」，按减号置灰/1倍行动力且无特许消耗兜底判定为 x1"
+                    )
+            return info, dlg_text
+
         if policy == "auto":
             self._tap(1705, 640, wait=0.8)
             # Dialog text only: avoids reward names/icons behind the mask.
-            info, dlg_text = self._read_multiplier_dialog()
+            info, dlg_text = read_dialog()
             if info["multiplier"] is None:
                 self._tap(1705, 640, wait=0.6)
-                info, dlg_text = self._read_multiplier_dialog()
+                info, dlg_text = read_dialog()
         else:
             # Only x1: do NOT click the max button. Normally the dialog opens
             # at x1 already; if a higher value persisted, decrement explicitly.
-            info, dlg_text = self._read_multiplier_dialog()
+            info, dlg_text = read_dialog()
             for _ in range(3):
                 if info["multiplier"] is not None:
                     break
                 self.sleep(0.4)
-                info, dlg_text = self._read_multiplier_dialog()
-            for _ in range(15):
+                info, dlg_text = read_dialog()
+            for _ in range(30):
                 if info["multiplier"] == 1:
                     break
                 self._tap(985, 640, wait=0.35)
-                info, dlg_text = self._read_multiplier_dialog()
+                info, dlg_text = read_dialog()
         value = info["multiplier"]
         if value is None:
             self._tap(1120, 1007, wait=0.8)
@@ -1219,9 +1307,20 @@ class HeroCultivationTask(YirenTask):
             box = self.find_one(feature, threshold=threshold, box=roi, frame=frame)
             if box is not None:
                 found[canonical] = box
+        # 补充内置头像模板（assets/avatars/，含柳妍妍/张灵玉/如花（火器）/薛幡及常见替换立绘）。
+        frame = self.frame if frame is None else frame
+        if frame is not None:
+            found.update(
+                match_builtin_extra_avatars(
+                    frame,
+                    roi,
+                    threshold=min(threshold, 0.90),
+                    existing=set(found),
+                    existing_boxes=list(found.values()),
+                )
+            )
         # 用户在『角色管理』录入的自定义头像模板（configs/characters/）。
         # 已被内置模板命中的头像/名字不再重复分配，避免同一头像出现两个角色名。
-        frame = self.frame if frame is None else frame
         if frame is not None:
             found.update(
                 match_custom_avatars(
@@ -1253,7 +1352,9 @@ class HeroCultivationTask(YirenTask):
         """Fast path: configured main name + both configured assist portraits present."""
         if len(assists) != 2:
             return False
-        if _norm(main) not in _norm(self._join(boxes)):
+        joined = _norm(self._join(boxes))
+        main_names = (main, *SAME_CHARACTER_AVATARS.get(main, ()))
+        if not any(_norm(n) in joined for n in main_names):
             return False
         if not self._support_slots_filled():
             return False
@@ -1262,32 +1363,96 @@ class HeroCultivationTask(YirenTask):
             _avatar_equiv_name(n) for n in assists
         }
 
-    def _roster_roles(self, boxes=None, avatars=None):
-        """Map OCR 主战/援助 badges to the nearest recognized portrait."""
-        boxes = self._boxes() if boxes is None else boxes
-        avatars = self._detect_avatars() if avatars is None else avatars
-        roles = {}
-        if not avatars:
-            return roles
-        h = getattr(self, "height", None) or DESIGN_H
-        for b in boxes:
+    @staticmethod
+    def _extract_roster_badges(boxes, width=DESIGN_W, height=DESIGN_H):
+        """Extract all OCR 主战/援助 badges across the full multi-row roster grid."""
+        badges = []
+        for b in boxes or ():
+            if not (hasattr(b, "x") and hasattr(b, "y")):
+                continue
             raw = re.sub(r"\s+", "", getattr(b, "name", "") or "")
             if len(raw) > 6:
                 continue
             role = "主战" if "主战" in raw else ("援助" if "援助" in raw else None)
             if role is None:
                 continue
-            # Badges sit on the upper-right of each card, above the avatar patch.
-            if not (h * 0.145 < b.y < h * 0.235):
+            cx = b.x + getattr(b, "width", 0) / 2
+            # Covers rows 1..3 of the 『选择异人』 grid (row 1 ≈0.177, row 2 ≈0.403, row 3 ≈0.628).
+            if not (width * 0.07 < cx < width * 0.90 and height * 0.14 < b.y < height * 0.85):
                 continue
-            cx = b.x + b.width / 2
-            nearest = min(
-                avatars.items(),
-                key=lambda item: abs((item[1].x + item[1].width / 2) - cx),
-            )
-            dist = abs((nearest[1].x + nearest[1].width / 2) - cx)
-            if dist <= 125 * ((getattr(self, "width", None) or DESIGN_W) / DESIGN_W):
-                roles[nearest[0]] = role
+            badges.append((role, b))
+        return badges
+
+    @staticmethod
+    def _match_badge_to_avatar(badge_box, avatars, width=DESIGN_W, height=DESIGN_H):
+        """Match a 主战/援助 badge to its own portrait in 2D (both X and Y).
+
+        On every row (measured on 1080p/1440p real screenshots), the badge sits
+        at the upper-right of its card:
+          badge_cx - avatar_cx ≈ +42..+60 design px
+          avatar_cy - badge_cy ≈ +119..+130 design px
+        Neighboring columns are ±260 design px away and neighboring rows are
+        -197 / +445 design px away, so requiring both X and Y proximity prevents
+        a row-1 badge on an unrecognized character from matching row-2 below it.
+        """
+        if not avatars:
+            return None
+        sx = (width or DESIGN_W) / DESIGN_W
+        sy = (height or DESIGN_H) / DESIGN_H
+        bcx = badge_box.x + getattr(badge_box, "width", 0) / 2
+        bcy = badge_box.y + getattr(badge_box, "height", 0) / 2
+        best_name = None
+        best_score = None
+        for name, av in avatars.items():
+            acx = av.x + getattr(av, "width", 0) / 2
+            acy = av.y + getattr(av, "height", 0) / 2
+            dx = (bcx - acx) / sx
+            dy = (acy - bcy) / sy
+            if abs(dx) > 125.0 or not (40.0 <= dy <= 215.0):
+                continue
+            score = (dx - 50.0) ** 2 + (dy - 125.0) ** 2
+            if best_score is None or score < best_score:
+                best_score = score
+                best_name = name
+        return best_name
+
+    @staticmethod
+    def _badge_card_box(badge_box, role, width=DESIGN_W, height=DESIGN_H):
+        """Estimate the clickable portrait rectangle directly beneath a role badge."""
+        sx = (width or DESIGN_W) / DESIGN_W
+        sy = (height or DESIGN_H) / DESIGN_H
+        bcx = badge_box.x + getattr(badge_box, "width", 0) / 2
+        bcy = badge_box.y + getattr(badge_box, "height", 0) / 2
+        cx = int(round(bcx - 50.0 * sx))
+        cy = int(round(bcy + 125.0 * sy))
+        pw = max(4, int(round(155.0 * sx)))
+        ph = max(4, int(round(175.0 * sy)))
+        return Box(max(0, cx - pw // 2), max(0, cy - ph // 2), pw, ph, name=f"unmatched_{role}")
+
+    @staticmethod
+    def _unmatched_roster_badges(task_like, boxes, avatars):
+        """Badges on the roster grid that do not match any recognized portrait."""
+        w = getattr(task_like, "width", None) or DESIGN_W
+        h = getattr(task_like, "height", None) or DESIGN_H
+        unmatched = []
+        for role, badge in HeroCultivationTask._extract_roster_badges(boxes, w, h):
+            if HeroCultivationTask._match_badge_to_avatar(badge, avatars, w, h) is None:
+                unmatched.append((role, badge))
+        return unmatched
+
+    def _roster_roles(self, boxes=None, avatars=None):
+        """Map OCR 主战/援助 badges across all rows to their own recognized portrait."""
+        boxes = self._boxes() if boxes is None else boxes
+        avatars = self._detect_avatars() if avatars is None else avatars
+        roles = {}
+        if not avatars:
+            return roles
+        w = getattr(self, "width", None) or DESIGN_W
+        h = getattr(self, "height", None) or DESIGN_H
+        for role, badge in self._extract_roster_badges(boxes, w, h):
+            matched = self._match_badge_to_avatar(badge, avatars, w, h)
+            if matched is not None:
+                roles[matched] = role
         return roles
 
     def _click_avatar(self, box, wait=0.65):
@@ -1298,28 +1463,69 @@ class HeroCultivationTask(YirenTask):
     def _configure_team(self, main, assists):
         """在快捷编队界面清空旧选择并按 主战→援助 的顺序重新选择。"""
         self.log_info(f"角色识别: 配置阵容 主战={main} 援助={assists}")
-        # Clear all currently assigned characters (including stale presets).
-        for _ in range(8):
+        desired = [main] + list(assists)
+        # Pre-check before clearing: if a configured character has neither a
+        # recognized portrait on screen nor any built-in/custom template, fail
+        # immediately without wiping out the user's existing formation.
+        initial_avatars = self._detect_avatars(frame=self.frame)
+        missing_templates = [
+            name for name in desired
+            if _resolve_avatar_box(initial_avatars, name)[1] is None
+            and not has_avatar_template(name, extra_names=SAME_CHARACTER_AVATARS.get(name, ()))
+        ]
+        if missing_templates:
+            raise RuntimeError(
+                f"快捷编队无法识别角色 {missing_templates}：暂无内置或自定义头像模板。"
+                f"请先在软件左侧『角色管理』页录入头像，或在任务设置中更换已录入角色"
+                f"（当前已识别: {list(initial_avatars)}）"
+            )
+
+        # Clear all currently assigned characters across all rows, including
+        # unrecognized characters whose cards still hold a 主战/援助 badge.
+        w = getattr(self, "width", None) or DESIGN_W
+        h = getattr(self, "height", None) or DESIGN_H
+        roles = {}
+        unmatched = []
+        for _ in range(10):
             boxes = self._boxes()
             avatars = self._detect_avatars(frame=self.frame)
             roles = self._roster_roles(boxes, avatars)
-            if not roles:
+            unmatched = HeroCultivationTask._unmatched_roster_badges(self, boxes, avatars)
+            if not roles and not unmatched:
                 break
-            name = next(iter(roles))
-            if name not in avatars:
-                raise RuntimeError(f"无法定位已选角色头像 {name}")
-            self._click_avatar(avatars[name])
+            assist_role = next((n for n, r in roles.items() if r == "援助"), None)
+            assist_unmatched = next(((r, b) for r, b in unmatched if r == "援助"), None)
+            if assist_role is not None:
+                if assist_role not in avatars:
+                    raise RuntimeError(f"无法定位已选角色头像 {assist_role}")
+                self._click_avatar(avatars[assist_role])
+            elif assist_unmatched is not None:
+                role, badge = assist_unmatched
+                self.log_info(f"快捷编队: 清空未录入角色的已选状态（{role}）")
+                self._click_avatar(HeroCultivationTask._badge_card_box(badge, role, w, h))
+            elif roles:
+                name = next(iter(roles))
+                if name not in avatars:
+                    raise RuntimeError(f"无法定位已选角色头像 {name}")
+                self._click_avatar(avatars[name])
+            else:
+                role, badge = unmatched[0]
+                self.log_info(f"快捷编队: 清空未录入角色的已选状态（{role}）")
+                self._click_avatar(HeroCultivationTask._badge_card_box(badge, role, w, h))
         else:
-            raise RuntimeError(f"快捷编队清空旧阵容失败，仍有: {roles}")
+            detail = f"{roles}"
+            if unmatched:
+                detail += f"；未识别角色徽标: {[r for r, _b in unmatched]}"
+            raise RuntimeError(f"快捷编队清空旧阵容失败，仍有: {detail}")
 
-        desired = [main] + list(assists)
         for index, name in enumerate(desired):
             boxes = self._boxes()
             avatars = self._detect_avatars(frame=self.frame)
             avatar_name, box = _resolve_avatar_box(avatars, name)
             if box is None:
                 raise RuntimeError(
-                    f"快捷编队名单未识别到角色 {name}；已识别: {list(avatars)}"
+                    f"快捷编队名单未识别到角色 {name}（如已更换立绘/未录入模板，请到左侧『角色管理』录入）；"
+                    f"已识别: {list(avatars)}"
                 )
             if avatar_name != name:
                 self.log_info(f"名单中仅识别到同角色形态 {avatar_name}，用于替代 {name}")
@@ -1343,6 +1549,7 @@ class HeroCultivationTask(YirenTask):
         boxes = self._boxes()
         avatars = self._detect_avatars(frame=self.frame)
         roles = self._roster_roles(boxes, avatars)
+        unmatched = HeroCultivationTask._unmatched_roster_badges(self, boxes, avatars)
         got_main = [_avatar_equiv_name(n) for n, r in roles.items() if r == "主战"]
         got_assists = [_avatar_equiv_name(n) for n, r in roles.items() if r == "援助"]
         want_main = _avatar_equiv_name(main)
@@ -1351,9 +1558,11 @@ class HeroCultivationTask(YirenTask):
             got_main != [want_main]
             or set(got_assists) != want_assists
             or len(roles) != len(desired)
+            or unmatched
         ):
+            extra = f"；额外未识别徽标: {[r for r, _b in unmatched]}" if unmatched else ""
             raise RuntimeError(
-                f"快捷编队校验失败: 期望 主战[{main}] 援助{assists}，实际 {roles}"
+                f"快捷编队校验失败: 期望 主战[{main}] 援助{assists}，实际 {roles}{extra}"
             )
         self.log_info(f"快捷编队校验通过: {roles}")
         self._tap(2290, 1310, wait=1.6)

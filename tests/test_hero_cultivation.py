@@ -50,7 +50,10 @@ from tasks.hero_cultivation import (
     category_for_target,
     estimate_multiplier_cost,
     highest_unlocked_difficulty,
+    infer_x1_multiplier,
+    multiplier_minus_button_state,
     normalize_multiplier_policy,
+    parse_multiplier_bar_ocr,
     parse_multiplier_ocr,
     resolve_multiplier_cost,
     road_for_target,
@@ -797,17 +800,16 @@ class TestCultivationLogic(unittest.TestCase):
 
         self.assertEqual(len(chars.OFFICIAL_CHARACTER_NAMES), 19)
         self.assertEqual(len(set(chars.OFFICIAL_CHARACTER_NAMES)), 19)
-        # All six built-in template names are part of the current official roster.
+        # Built-in templates (6 COCO + 4 extra avatars) are all part of the official roster.
         self.assertTrue(set(CHARACTER_NAMES).issubset(chars.OFFICIAL_CHARACTER_NAMES))
+        self.assertTrue(set(chars.BUILTIN_CHARACTER_NAMES).issubset(chars.OFFICIAL_CHARACTER_NAMES))
         for name in ("张灵玉", "希", "云", "柳妍妍", "诸葛观", "苑陶", "凌九",
                      "荣山", "诸葛升", "憨蛋儿", "巴伦", "薛幡", "如花（火器）"):
             self.assertIn(name, chars.OFFICIAL_CHARACTER_NAMES)
         candidates = chars.candidate_character_names()
         for name in (*chars.OFFICIAL_CHARACTER_NAMES, *chars.UPCOMING_CHARACTER_NAMES):
             self.assertIn(name, candidates)
-        # Task dropdown stays limited to recognizable characters while naming
-        # accepts the full official roster + aliases even without templates yet.
-        self.assertEqual(set(chars.character_names()), set(CHARACTER_NAMES))
+        self.assertEqual(set(chars.character_names()), set(chars.BUILTIN_CHARACTER_NAMES))
         self.assertEqual(chars.canonical_character("张灵玉"), "张灵玉")
         self.assertEqual(chars.canonical_character("如花(火器)"), "如花（火器）")
         self.assertEqual(chars.canonical_character("火如花"), "如花（火器）")
@@ -1151,7 +1153,7 @@ class TestCultivationRecognition(unittest.TestCase):
         src = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(src.shape[:2], (1080, 1920))
         expected_guesses = [
-            "", "张楚岚", "如花（双头蛇）", "诸葛青", "夏禾", "", "张楚岚（绛宫雷）", ""
+            "冯宝宝", "张楚岚", "如花（双头蛇）", "诸葛青", "夏禾", "柳妍妍", "张楚岚（绛宫雷）", "薛幡"
         ]
         for w, h in ((1920, 1080), (2560, 1440), (1280, 720)):
             with self.subTest(resolution=f"{w}x{h}"):
@@ -1442,6 +1444,24 @@ class TestCultivationRecognition(unittest.TestCase):
         self.assertEqual(parsed["action_cost"], 9)
         self.assertEqual(parsed["ticket_cost"], 9)
 
+    def test_x1_multiplier_dialog_real_fixtures_all_resolutions(self):
+        # 2026-12-31 反馈回归：720p~1080p 整框 OCR 易漏单字「1」，局部倍率栏 OCR + 减号灰态须全分辨率稳定。
+        cases = (
+            ("live_mibao_multiplier_x1.png", 1, "disabled"),
+            ("live_mibao_multiplier_x2.png", 2, "enabled"),
+            ("multiplier_dialog.png", 9, "enabled"),
+        )
+        for name, expected_m, expected_minus in cases:
+            for w, h in ((1280, 720), (1920, 1080), (2560, 1440)):
+                with self.subTest(fixture=name, res=f"{w}x{h}"):
+                    self._scaled_image(name, w, h)
+                    info, text = self.task._read_multiplier_dialog()
+                    self.assertEqual(info["multiplier"], expected_m, text)
+                    self.assertEqual(
+                        multiplier_minus_button_state(self.task.frame),
+                        expected_minus,
+                    )
+
 
 class TestBackgroundModeFlag(unittest.TestCase):
     def test_keep_on_top_is_enabled_on_pynput_interaction(self):
@@ -1652,6 +1672,174 @@ class TestBattleEntryAndStopHandling(unittest.TestCase):
         self.assertTrue(
             any("同角色形态" in str(c) for c in fake.log_info.call_args_list)
         )
+
+    def test_multiplier_dialog_recovers_x1_via_bar_ocr_and_minus_fallback(self):
+        # 2026-12-31 1920x1080 实机日志：降到 x1 后整框 OCR 漏检单字「1」。
+        self.assertEqual(parse_multiplier_bar_ocr("1"), 1)
+        self.assertEqual(parse_multiplier_bar_ocr("  10 "), 10)
+        self.assertIsNone(parse_multiplier_bar_ocr(""))
+
+        # 1) _read_multiplier_dialog falls back to focused bar OCR when dialog OCR drops "1".
+        reader = bare_task()
+        reader.ocr = MagicMock(side_effect=[
+            [
+                SimpleNamespace(name="请选择本场奖励倍数"),
+                SimpleNamespace(name="奖励倍数"),
+                SimpleNamespace(name="+"),
+                SimpleNamespace(name="预计获得"),
+                SimpleNamespace(name="100"),
+                SimpleNamespace(name="行动力消耗"),
+                SimpleNamespace(name="1"),
+            ],
+            [SimpleNamespace(name="1")],
+        ])
+        info, text = reader._read_multiplier_dialog()
+        self.assertEqual(info, {"multiplier": 1, "action_cost": 1, "ticket_cost": None})
+        self.assertIn("[倍率栏:1]", text)
+        self.assertEqual(reader.ocr.call_count, 2)
+
+        # 2) infer_x1_multiplier recovers x1 from dimmed '-' button / x1 cost without permits,
+        #    and strictly refuses when '-' button is enabled (x2+) or permit cost is shown.
+        raw_x1 = "请选择本场奖励倍数 奖励倍数 + 预计获得 100 行动力消耗 1"
+        parsed_x1 = parse_multiplier_ocr(raw_x1)
+        self.assertIsNone(parsed_x1["multiplier"])
+        self.assertEqual(infer_x1_multiplier("异人技能", parsed_x1, raw_x1, minus_state="disabled"), 1)
+        self.assertEqual(infer_x1_multiplier("异人技能", parsed_x1, raw_x1, minus_state=None), 1)
+        self.assertIsNone(infer_x1_multiplier("异人技能", parsed_x1, raw_x1, minus_state="enabled"))
+        self.assertIsNone(
+            infer_x1_multiplier(
+                "异人技能",
+                {"multiplier": None, "action_cost": 2, "ticket_cost": 2},
+                "奖励倍数 行动力消耗 2 行动特许消耗 2",
+                minus_state="disabled",
+            )
+        )
+
+        # 3) _set_max_multiplier in 仅x1 mode steps down from x18 (> old cap 15) and recovers x1
+        #    even when full-dialog + bar OCR both miss "1", using disabled '-' button state.
+        dimmed_frame = np.full((1080, 1920, 3), 24, dtype=np.uint8)
+        bright_frame = np.full((1080, 1920, 3), 170, dtype=np.uint8)
+        self.assertEqual(multiplier_minus_button_state(dimmed_frame), "disabled")
+        self.assertEqual(multiplier_minus_button_state(bright_frame), "enabled")
+
+        task = bare_task(奖励倍数策略="仅 x1")
+        task._executor = SimpleNamespace(
+            frame=bright_frame, method=SimpleNamespace(width=1920, height=1080)
+        )
+        task._tap = MagicMock()
+        task._wait_text = MagicMock()
+        task._boxes = MagicMock(return_value=[SimpleNamespace(name="奖励倍数 x1")])
+        task.sleep = MagicMock()
+        # Simulate x18 -> x17 -> ... -> x2 -> x1 (where OCR returns multiplier=None at x1)
+        seq = [
+            ({"multiplier": m, "action_cost": m, "ticket_cost": m}, f"奖励倍数 {m} 行动力消耗 {m} 行动特许消耗 {m}")
+            for m in range(18, 1, -1)
+        ] + [({"multiplier": None, "action_cost": 1, "ticket_cost": None}, raw_x1)]
+        idx = {"n": 0}
+
+        def fake_read():
+            i = min(idx["n"], len(seq) - 1)
+            idx["n"] += 1
+            task._executor.frame = dimmed_frame if i == len(seq) - 1 else bright_frame
+            return seq[i]
+
+        task._read_multiplier_dialog = MagicMock(side_effect=fake_read)
+        chosen = task._set_max_multiplier("异人技能", 20, 20)
+        self.assertEqual(chosen, {"multiplier": 1, "action_cost": 1, "ticket_cost": 0})
+        taps = [c.args[:2] for c in task._tap.call_args_list]
+        self.assertEqual(taps.count((985, 640)), 17)
+        self.assertIn((1440, 1006), taps)
+
+    def test_roster_roles_matches_2d_across_rows_and_never_crosses_rows(self):
+        # 2026-12-31 1920x1080 实机日志场景：第一排第3列（未识别角色）带「援助」徽标，
+        # 第二排第3列是「如花（双头蛇）」带「主战」徽标；旧版只按 X 匹配且忽略第二排，
+        # 导致把第一排「援助」错挂到第二排「如花」并连续误点 6 次报错。
+        task = bare_task()
+        task._executor = SimpleNamespace(
+            frame=None, method=SimpleNamespace(width=1920, height=1080)
+        )
+        avatars = {
+            "冯宝宝": SimpleNamespace(x=225, y=229, width=116, height=131),
+            "张楚岚": SimpleNamespace(x=423, y=236, width=116, height=131),
+            "如花（双头蛇）": SimpleNamespace(x=616, y=473, width=116, height=131),
+        }
+        boxes = [
+            SimpleNamespace(name="援助", x=690, y=191, width=52, height=27),   # Row 1 Col 2 (unrecognized)
+            SimpleNamespace(name="主战", x=670, y=435, width=72, height=28),   # Row 2 Col 2 (如花)
+        ]
+        roles = task._roster_roles(boxes, avatars)
+        self.assertEqual(roles, {"如花（双头蛇）": "主战"})
+        unmatched = HeroCultivationTask._unmatched_roster_badges(task, boxes, avatars)
+        self.assertEqual(len(unmatched), 1)
+        self.assertEqual(unmatched[0][0], "援助")
+        card = HeroCultivationTask._badge_card_box(unmatched[0][1], "援助", 1920, 1080)
+        # Click target must land on Row 1 Col 2 (~677, 301), never Row 2 (~674, 538).
+        self.assertAlmostEqual(card.x + card.width / 2, 677, delta=12)
+        self.assertAlmostEqual(card.y + card.height / 2, 301, delta=12)
+
+    def test_configure_team_clears_unrecognized_and_row2_badges_and_checks_missing_templates(self):
+        # A) Unrecognized Row-1 assist + Row-2 如花 main: both are cleared cleanly,
+        #    then Row-1 冯宝宝 (主战) + Row-2 如花 (援助) + Row-1 张楚岚 (援助) are selected.
+        avatars = {
+            "冯宝宝": SimpleNamespace(x=225, y=229, width=116, height=131),
+            "张楚岚": SimpleNamespace(x=423, y=236, width=116, height=131),
+            "如花（双头蛇）": SimpleNamespace(x=616, y=473, width=116, height=131),
+        }
+        badge_r1_c2 = SimpleNamespace(name="援助", x=690, y=191, width=52, height=27)
+        badge_r2_c2 = SimpleNamespace(name="主战", x=670, y=435, width=72, height=28)
+        badge_r1_c0_main = SimpleNamespace(name="主战", x=280, y=191, width=72, height=28)
+        badge_r2_c2_assist = SimpleNamespace(name="援助", x=690, y=435, width=52, height=27)
+        badge_r1_c1_assist = SimpleNamespace(name="援助", x=495, y=191, width=52, height=27)
+
+        state = {"badges": [badge_r1_c2, badge_r2_c2]}
+        clicked = []
+
+        def fake_click_avatar(box, wait=0.65):
+            cx = box.x + box.width / 2
+            cy = box.y + box.height / 2
+            clicked.append((round(cx), round(cy)))
+            if abs(cx - 677) < 25 and abs(cy - 301) < 25:
+                state["badges"] = [b for b in state["badges"] if b is not badge_r1_c2]
+            elif abs(cx - 674) < 25 and abs(cy - 538) < 25:
+                if badge_r2_c2 in state["badges"]:
+                    state["badges"] = [b for b in state["badges"] if b is not badge_r2_c2]
+                else:
+                    state["badges"].append(badge_r2_c2_assist)
+            elif abs(cx - 283) < 25 and abs(cy - 294) < 25:
+                state["badges"].append(badge_r1_c0_main)
+            elif abs(cx - 481) < 25 and abs(cy - 301) < 25:
+                state["badges"].append(badge_r1_c1_assist)
+
+        task = bare_task()
+        task._executor = SimpleNamespace(
+            frame=None, method=SimpleNamespace(width=1920, height=1080)
+        )
+        task._boxes = MagicMock(side_effect=lambda: list(state["badges"]))
+        task._detect_avatars = MagicMock(return_value=avatars)
+        task._click_avatar = MagicMock(side_effect=fake_click_avatar)
+        task._tap = MagicMock()
+        task.sleep = MagicMock()
+
+        task._configure_team("冯宝宝", ["如花（双头蛇）", "张楚岚"])
+        # First click must clear Row-1 unrecognized assist (~678, 298), second clears Row-2 如花,
+        # then picks 冯宝宝, 如花 (Row-2!), 张楚岚 -> 5 clicks total.
+        self.assertEqual(len(clicked), 5)
+        self.assertLess(clicked[0][1], 360)  # Row 1 unrecognized card
+        self.assertGreater(clicked[1][1], 450)  # Row 2 如花
+        task._tap.assert_called_once_with(2290, 1310, wait=1.6)
+
+        # B) Configured character with no template at all fails BEFORE clearing existing team.
+        no_tpl = bare_task()
+        no_tpl._executor = SimpleNamespace(
+            frame=None, method=SimpleNamespace(width=1920, height=1080)
+        )
+        no_tpl._boxes = MagicMock(return_value=[badge_r1_c2])
+        no_tpl._detect_avatars = MagicMock(return_value=avatars)
+        no_tpl._click_avatar = MagicMock()
+        no_tpl._tap = MagicMock()
+        with self.assertRaisesRegex(RuntimeError, "角色管理"):
+            no_tpl._configure_team("冯宝宝", ["王也（入世）"])
+        no_tpl._click_avatar.assert_not_called()
 
     def test_daily_routine_stops_immediately_when_task_disabled(self):
         disabled = MagicMock()
